@@ -553,6 +553,7 @@ fn summary(level: u32, pool: u64, pool_budget: u64, refused: u64, f: Figures, in
     let ray_tracing = crate::heaps::usage(crate::heaps::Kind::CardTilesFixed);
     let geometry = crate::heaps::usage(crate::heaps::Kind::CardGeometry);
     let copies = crate::ownedslab::card_use();
+    let streamed = crate::texevents::streamed_bytes();
     #[cfg(windows)]
     let [ram_mb, committed_mb, pc_ram_free_mb, pc_commit_free_mb] = host_memory_mb();
     #[cfg(not(windows))]
@@ -583,6 +584,9 @@ fn summary(level: u32, pool: u64, pool_budget: u64, refused: u64, f: Figures, in
         heaps_mb = mb(heaps),
         taken_mb = mb(taken),
         kept_mb = mb(crate::mips::kept_bytes()),
+        streamed_loaded_with_resource_mb = mb(streamed.loaded_with_resource),
+        streamed_replaced_whole_mb = mb(streamed.replaced_whole),
+        streamed_in_place_mb = mb(streamed.in_place),
         moved,
         moved_mb = mb(moved_bytes),
         dropped,

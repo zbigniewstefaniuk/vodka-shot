@@ -414,6 +414,67 @@ const AGAIN: usize = 3;
 /// [`Hosted`]'s counts (no event's kind is [`AGAIN`]).
 const MIP_HANDLE: usize = 3;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(usize)]
+pub(crate) enum StreamedAs {
+    LoadedWithResource,
+    ReplacedWhole,
+    InPlace,
+}
+
+const STREAMED_KINDS: usize = 3;
+
+impl From<crate::mips::Kind> for StreamedAs {
+    fn from(kind: crate::mips::Kind) -> Self {
+        match kind {
+            crate::mips::Kind::Whole => Self::ReplacedWhole,
+            crate::mips::Kind::InPlace => Self::InPlace,
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct StreamedBytes {
+    pub(crate) loaded_with_resource: u64,
+    pub(crate) replaced_whole: u64,
+    pub(crate) in_place: u64,
+}
+
+struct StreamedCounts([AtomicU64; STREAMED_KINDS]);
+
+impl StreamedCounts {
+    const fn new() -> Self {
+        Self([const { AtomicU64::new(0) }; STREAMED_KINDS])
+    }
+
+    fn made(&self, streamed_as: Option<StreamedAs>, bytes: u64) {
+        if let Some(kind) = streamed_as {
+            self.0[kind as usize].fetch_add(bytes, Relaxed);
+        }
+    }
+
+    fn gone(&self, streamed_as: Option<StreamedAs>, bytes: u64) {
+        if let Some(kind) = streamed_as {
+            self.0[kind as usize].fetch_sub(bytes, Relaxed);
+        }
+    }
+
+    fn now(&self) -> StreamedBytes {
+        let of = |kind: StreamedAs| self.0[kind as usize].load(Relaxed);
+        StreamedBytes {
+            loaded_with_resource: of(StreamedAs::LoadedWithResource),
+            replaced_whole: of(StreamedAs::ReplacedWhole),
+            in_place: of(StreamedAs::InPlace),
+        }
+    }
+}
+
+static STREAMED: StreamedCounts = StreamedCounts::new();
+
+pub(crate) fn streamed_bytes() -> StreamedBytes {
+    STREAMED.now()
+}
+
 /// A host texture of the registry.
 ///
 /// The event that makes it only describes it. The texture itself is made
@@ -435,6 +496,7 @@ pub(crate) struct Hosted {
     made: OnceLock<Option<(ID3D12Resource, u64)>>,
     /// The kind of event that made it (not [`AGAIN`]), or [`MIP_HANDLE`].
     kind: usize,
+    streamed_as: Option<StreamedAs>,
     /// It has had a drain: it is in the shader-read state.
     ready: AtomicBool,
     /// The submission whose lists its first drain's copy went ahead of (0:
@@ -681,6 +743,7 @@ impl Hosted {
             title,
             made: OnceLock::new(),
             kind,
+            streamed_as: None,
             ready: AtomicBool::new(false),
             sent: AtomicU64::new(0),
             queued: Default::default(),
@@ -696,8 +759,10 @@ impl Hosted {
 
     /// For the levels of a mip handle's `shape` (`crate::mips`): described,
     /// not made yet. `None`: the description is no texture's.
-    pub(crate) fn for_handle(shape: &Shape) -> Option<Arc<Hosted>> {
-        Hosted::make(shape, MIP_HANDLE).map(Arc::new)
+    pub(crate) fn for_handle(shape: &Shape, kind: crate::mips::Kind) -> Option<Arc<Hosted>> {
+        let mut hosted = Hosted::make(shape, MIP_HANDLE)?;
+        hosted.streamed_as = Some(kind.into());
+        Some(Arc::new(hosted))
     }
 
     /// For a loaded handle's texture of `shape` (`crate::mips`): as
@@ -707,6 +772,7 @@ impl Hosted {
     pub(crate) fn for_loaded(shape: &Shape) -> Option<Arc<Hosted>> {
         let mut hosted = Hosted::make(shape, MIP_HANDLE)?;
         hosted.rest = D3D12_RESOURCE_STATES(SHADER_READ.0 | D3D12_RESOURCE_STATE_COPY_SOURCE.0);
+        hosted.streamed_as = Some(StreamedAs::LoadedWithResource);
         Some(Arc::new(hosted))
     }
 
@@ -734,6 +800,7 @@ impl Hosted {
         sized[0].fetch_add(1, Relaxed);
         sized[1].fetch_add(bytes, Relaxed);
         MADE[self.kind].fetch_add(1, Relaxed);
+        STREAMED.made(self.streamed_as, bytes);
         let made = OnceLock::new();
         let _ = made.set(Some((texture, bytes)));
         Arc::new(Hosted {
@@ -741,6 +808,7 @@ impl Hosted {
             title: self.title,
             made,
             kind: self.kind,
+            streamed_as: self.streamed_as,
             ready: AtomicBool::new(false),
             sent: AtomicU64::new(0),
             queued: Default::default(),
@@ -862,6 +930,7 @@ impl Hosted {
         sized[0].fetch_add(1, Relaxed);
         sized[1].fetch_add(bytes, Relaxed);
         MADE[self.kind].fetch_add(1, Relaxed);
+        STREAMED.made(self.streamed_as, bytes);
         MADE_BY[by as usize].fetch_add(1, Relaxed);
         // For the heaps' compaction (`crate::mips` `compact`).
         // (LarpCity PR #5691.)
@@ -933,6 +1002,7 @@ impl Drop for Hosted {
         by[0].fetch_sub(1, Relaxed);
         by[1].fetch_sub(bytes, Relaxed);
         RETIRED[self.kind].fetch_add(1, Relaxed);
+        STREAMED.gone(self.streamed_as, bytes);
         // A running submission may still read it.
         crate::host::retire(texture);
     }
@@ -6356,6 +6426,30 @@ mod registry_tests {
         registry.forget_slot(1);
         assert!(!registry.by_address.contains_key(&8192));
         assert_eq!(registry.by_handle.len(), 1);
+    }
+}
+
+#[cfg(test)]
+mod streamed_counts_tests {
+    use super::*;
+
+    #[test]
+    fn streamed_bytes_are_counted_by_how_the_texture_is_streamed() {
+        let counts = StreamedCounts::new();
+        counts.made(Some(StreamedAs::LoadedWithResource), 1 << 20);
+        counts.made(Some(crate::mips::Kind::Whole.into()), 2 << 20);
+        counts.made(Some(crate::mips::Kind::InPlace.into()), 4 << 20);
+        counts.made(None, 8 << 20);
+        assert_eq!(
+            counts.now(),
+            StreamedBytes { loaded_with_resource: 1 << 20, replaced_whole: 2 << 20, in_place: 4 << 20 }
+        );
+        counts.gone(Some(StreamedAs::InPlace), 4 << 20);
+        counts.gone(None, 8 << 20);
+        assert_eq!(
+            counts.now(),
+            StreamedBytes { loaded_with_resource: 1 << 20, replaced_whole: 2 << 20, in_place: 0 }
+        );
     }
 }
 

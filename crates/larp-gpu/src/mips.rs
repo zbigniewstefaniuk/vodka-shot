@@ -745,7 +745,7 @@ fn open_change(store: &mut Store, r: &mut Record, first: u32, new: (u32, u32)) {
     let (hosted, found, found_hashes) = match found {
         Some((hosted, hashes)) => (Some(hosted), true, hashes),
         None => {
-            let h = shape.as_deref().and_then(Hosted::for_handle);
+            let h = shape.as_deref().and_then(|shape| Hosted::for_handle(shape, r.range.kind));
             // Pre-create the D3D12 host texture on `larp-mips-textures` immediately
             // while dstorage reads + detiles (5-20 ms head start) so Host::mips_send
             // does not stall on D3D12MA::CreateResource (larpcity #3092).
