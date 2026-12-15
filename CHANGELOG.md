@@ -21,6 +21,7 @@
 - Look for DLSS in the `dlss` folder beside `vodka.exe` when `LARP_DLSS_PATH` is not set.
 
 ### Processor time on six cores
+- **Room for streamed geometry:** Find free room in a geometry buffer by blocks instead of walking every free run. The place found is the same. Adapted from [#1294](https://github.com/skuza-oss/vodka/pull/1294) by `@marquezinii`.
 - **Comparing settings in one session:** `LARP_TRIAL` switches between ways to record lists every 4 seconds and logs how each compares with the first, from the same places in the game. `LARP_TRIAL=3,title,5,3+2` compares three translator threads with the title's own threads translating, five translators, and three with the title's threads helping when two recordings wait. A single value keeps one way for the whole session.
 
 ## 0.7.5 - 1-click Reflex 2 Frame Warp runtime installer
