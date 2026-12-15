@@ -14,6 +14,8 @@
 
 ### Builds from source
 - Build for `x86-64-v3` (AVX2) by default, as the release script does. A plain `cargo build`, and launchers that build a custom runner, made a baseline `x86-64` program. An explicit `RUSTFLAGS` still replaces it.
+- Find the replacement shaders of a plain `cargo build` in `target\shader-replace`. The program stopped at its start with `no replacement shaders` unless they were copied beside it.
+- Run as a Series S when `--console` is not given. The Series X profile needs far more video memory than a 6 GB card has. `--console series-x` still selects it.
 
 ## 0.7.5 - 1-click Reflex 2 Frame Warp runtime installer
 
