@@ -23,6 +23,12 @@
 //! The decoding, the bit-field arithmetic and the loop's arithmetic touch no
 //! Windows interface; the rest is compiled for Windows only.
 
+#[cfg(windows)]
+mod insertq;
+
+#[cfg(windows)]
+pub(crate) use insertq::patch_insertq;
+
 use iced_x86::{Code, Decoder, DecoderError, DecoderOptions, OpKind, Register};
 #[cfg(windows)]
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};

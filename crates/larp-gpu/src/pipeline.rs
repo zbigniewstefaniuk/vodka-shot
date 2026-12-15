@@ -218,6 +218,10 @@ pub(crate) struct Translated {
 }
 
 impl Translated {
+    pub(crate) fn may_write_buffers(&self) -> bool {
+        self.stores | self.replaced
+    }
+
     /// Moves `host.dxil` into the sheddable slot and records its bytes in `KEPT`.
     fn store_dxil(&mut self) {
         let bytes: Arc<[u8]> = Arc::from(std::mem::take(&mut self.host.dxil));
@@ -1634,6 +1638,19 @@ mod shed_tests {
         assert!(!shed_dxil_enabled_from(Some("0")));
         assert!(!shed_dxil_enabled_from(Some("off")));
         assert!(!shed_dxil_enabled_from(Some(" FALSE ")));
+    }
+    #[test]
+    fn stores_and_replacements_may_write_buffers_and_image_stores_do_not() {
+        let _fixture = DXIL_FIXTURES.lock().unwrap_or_else(|e| e.into_inner());
+        let shader = |stores, stores_images, replaced| {
+            let shader = translated(vec![1], replaced);
+            rebalance(&shader);
+            Translated { stores, stores_images, ..shader }
+        };
+        assert!(!shader(false, false, false).may_write_buffers());
+        assert!(!shader(false, true, false).may_write_buffers());
+        assert!(shader(true, false, false).may_write_buffers());
+        assert!(shader(false, false, true).may_write_buffers());
     }
     #[test]
     fn store_dxil_moves_host_dxil_into_sheddable_slot() {

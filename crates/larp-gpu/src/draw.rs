@@ -27,6 +27,7 @@ use crate::object::This;
 use crate::pipeline::host::{HostPipeline, RectMode};
 use crate::shadow::UploadUnavailable;
 use crate::tablefill::Described;
+use crate::undo::Change;
 
 mod water;
 
@@ -726,6 +727,7 @@ pub(crate) struct State {
     /// resolved 256-byte-aligned GPU VAs for promoted static table CBVs.
     cbv_cache_key: (u64, u64, u64, u64),
     cbv_gpu_cache: crate::host::FastMap<(u64, u32), u64>,
+    piece_first_writes: u64,
     /// `(HostList::id, refresh_epoch, stage::seq, objects_emptied)` for which
     /// `srv_gpu_cache` holds resolved 16-byte-aligned `(gpu_va, bias)` pairs for
     /// promoted static constant-offset table buffer SRVs keyed by `(i, generation, max_bytes)`.
@@ -3778,6 +3780,10 @@ impl Had {
     }
 }
 
+fn may_write_buffers(pipeline: &HostPipeline) -> bool {
+    pipeline.stages.iter().any(|stage| stage.translated().may_write_buffers())
+}
+
 /// The root arguments the host list has, by bind point (graphics, compute)
 /// and root parameter, as the binds sent them under the root signature set
 /// there ([`State::host_roots`]): a bind sends an argument only if it is
@@ -4120,6 +4126,7 @@ impl State {
             kept_unk,
             cbv_cache_key,
             cbv_gpu_cache,
+            piece_first_writes: _,
             srv_cache_key,
             srv_gpu_cache,
             fed_srv_pad_cache,
@@ -5466,7 +5473,7 @@ impl State {
             // What the shader stores through root views and raw addresses is
             // copied back into title memory afterwards.
             let writes = t.stores;
-            writes_buffers |= writes;
+            writes_buffers |= t.may_write_buffers();
             // Title memory by address: what the shader finds it by.
             let memory = if plan.memory {
                 // A shader that stores only through its views declares no copy of title memory
@@ -6644,7 +6651,9 @@ impl State {
                 }
             })
         });
-        list.bump_indirect_epoch();
+        if self.ends_read_epoch(may_write_buffers(p)) {
+            list.bump_indirect_epoch();
+        }
         match p.group_base {
             Some((param, dword)) if x > crate::indirect::PART => {
                 // More than the host runs in one dimension: in parts.
@@ -7452,7 +7461,6 @@ impl State {
     /// Runs a mesh dispatch of `x` groups on the host (the title's mesh
     /// programs are one-dimensional).
     pub(crate) fn dispatch_mesh(&mut self, list: &HostList, x: u32) {
-        self.rect_indirect_cache = None;
         if self.masked_out() {
             return;
         }
@@ -7480,7 +7488,9 @@ impl State {
             #[cfg(feature = "diagnostics")]
             let recorded = self.record_before(list, false, || format!("mesh {x}"));
             list.note_gpu_work();
-            list.bump_indirect_epoch();
+            if self.ends_read_epoch(false) {
+                list.bump_indirect_epoch();
+            }
             // SAFETY: an open list with everything set. List7 inherits DispatchMesh.
             unsafe { list.list7.DispatchMesh(x, 1, 1) };
             #[cfg(feature = "diagnostics")]
@@ -7751,6 +7761,12 @@ impl State {
             self.table_srv_cache_key = key;
             self.table_srv_slot_cache.clear();
         }
+    }
+
+    fn ends_read_epoch(&mut self, writes_buffers: bool) -> bool {
+        let first_writes = crate::pieces::first_writes();
+        let pieces_written = std::mem::replace(&mut self.piece_first_writes, first_writes) != first_writes;
+        writes_buffers || pieces_written || Change::ReadEpochs.undone()
     }
 
     /// Both table CBVs and SRVs backed by constant records can reuse the
@@ -10864,10 +10880,13 @@ impl State {
         if exec_kind == DISPATCH {
             self.observe_rr_dispatch(p);
         }
-        // Any dispatch/mesh or storing draw could modify indirect buffers read later.
-        if matches!(kind, DISPATCH | MESH) || p.stages.iter().any(|s| s.translated().stores) {
+        let epoch_ends = match exec_kind {
+            DISPATCH => self.ends_read_epoch(may_write_buffers(p)),
+            MESH => self.ends_read_epoch(false),
+            _ => false,
+        };
+        if epoch_ends {
             list.bump_indirect_epoch();
-            self.rect_indirect_cache = None;
         }
         list.note_gpu_work();
         #[cfg(feature = "diagnostics")]
@@ -11920,6 +11939,71 @@ mod tests {
         list.close();
         list.release();
         crate::shadow::unregister(1, base);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "requires an isolated D3D12 device and piece buffer"]
+    fn constants_of_a_piece_are_read_again_after_its_first_write_by_another_list() {
+        const CONSTANTS: u32 = 16;
+        let address = crate::pieces::waits::piece_in_a_new_arena() + 4;
+        let list = crate::host::host().expect("D3D12 host").new_list().unwrap();
+        let mut slot = [0u64; 4];
+        let handle = slot.as_mut_ptr() as u64;
+        crate::descriptor::create_cbv(std::ptr::null_mut(), &[address as u32, (address >> 32) as u32, CONSTANTS, 0], handle);
+        let mut state = State::default();
+        state.set_table(false, 0, handle);
+        let resolve = |state: &mut State| {
+            state.prepare_cbv_cache(list.refresh_key(), list.indirect_epoch(), crate::descriptor::stage::seq());
+            state.promoted_cbv_gpu(&list, false, 0, 0).unwrap()
+        };
+        state.ends_read_epoch(false);
+        let snapshot = resolve(&mut state);
+        assert_eq!(state.cbv_gpu_cache.get(&(address, CONSTANTS)), Some(&snapshot));
+        assert!(!state.ends_read_epoch(false));
+        crate::pieces::gpu_written(address, u64::from(CONSTANTS));
+        assert!(state.ends_read_epoch(false));
+        list.bump_indirect_epoch();
+        assert_ne!(resolve(&mut state), snapshot);
+        crate::pieces::gpu_written(address, u64::from(CONSTANTS));
+        assert!(!state.ends_read_epoch(false));
+        assert!(state.ends_read_epoch(true));
+        list.close();
+        list.release();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "requires an isolated D3D12 device; a timing, said and not asserted"]
+    fn benchmark_constants_of_draws_with_and_without_an_epoch_between() {
+        const DRAWS: u32 = 10_000;
+        const ROUNDS: usize = 9;
+        const CONSTANTS: u32 = 256;
+        let bytes = vec![0u8; 2 * CONSTANTS as usize];
+        let address = (bytes.as_ptr() as u64).next_multiple_of(u64::from(CONSTANTS));
+        let mut slot = [0u64; 4];
+        let handle = slot.as_mut_ptr() as u64;
+        crate::descriptor::create_cbv(std::ptr::null_mut(), &[address as u32, (address >> 32) as u32, CONSTANTS, 0], handle);
+        let mut best = [f64::MAX; 2];
+        for _ in 0..ROUNDS {
+            for (bumped, best) in best.iter_mut().enumerate() {
+                let list = crate::host::host().expect("D3D12 host").new_list().unwrap();
+                let mut state = State::default();
+                state.set_table(false, 0, handle);
+                let started = std::time::Instant::now();
+                for _ in 0..DRAWS {
+                    state.prepare_cbv_cache(list.refresh_key(), list.indirect_epoch(), crate::descriptor::stage::seq());
+                    assert_ne!(state.promoted_cbv_gpu(&list, false, 0, 0).unwrap(), 0);
+                    if bumped != 0 {
+                        list.bump_indirect_epoch();
+                    }
+                }
+                *best = best.min(started.elapsed().as_secs_f64() * 1e9 / f64::from(DRAWS));
+                list.close();
+                list.release();
+            }
+        }
+        println!("{CONSTANTS} bytes of constants, per draw: {:.0} ns kept, {:.0} ns filled again after each draw", best[0], best[1]);
     }
 
     #[test]
