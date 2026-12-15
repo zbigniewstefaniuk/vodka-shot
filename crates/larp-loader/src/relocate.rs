@@ -76,7 +76,7 @@ pub enum MoveError {
 }
 
 /// What the image's headers say that the search needs.
-struct Layout {
+pub(crate) struct Layout {
     /// Executable sections, as offsets in the image.
     code: Vec<Range<u32>>,
     /// The function table: (begin, end), sorted.
@@ -87,7 +87,7 @@ struct Layout {
 
 /// # Safety
 /// `base` is a mapped PE32+ image.
-unsafe fn layout(base: usize) -> Option<Layout> {
+pub(crate) unsafe fn layout(base: usize) -> Option<Layout> {
     // SAFETY: the headers of a mapped image, each read inside its first
     // page or where the headers say a directory lies.
     unsafe {
@@ -136,6 +136,20 @@ unsafe fn layout(base: usize) -> Option<Layout> {
             at += block;
         }
         Some(Layout { code, functions, pointers })
+    }
+}
+
+impl Layout {
+    pub(crate) fn known_start(&self, rva: usize) -> Option<usize> {
+        let rva = u32::try_from(rva).ok()?;
+        let after = self.functions.partition_point(|&(begin, _)| begin <= rva);
+        let (begin, end) = *self.functions.get(after.checked_sub(1)?)?;
+        Some(if rva < end { begin } else { end } as usize)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn of_functions(functions: Vec<(u32, u32)>) -> Self {
+        Self { code: Vec::new(), functions, pointers: Vec::new() }
     }
 }
 

@@ -86,6 +86,9 @@ pub fn load(prepared: &PreparedImage, dir: &Path) -> Result<LoadedImage> {
     }
     // SAFETY: just mapped, and no title code has run.
     unsafe { crate::console_insn::patch_clzero_loops(loaded.base(), &loaded.info) }?;
+    if let Err(error) = unsafe { crate::console_insn::patch_insertq(loaded.base(), &loaded.info) } {
+        tracing::warn!(%error, "insertq: left to the emulator");
+    }
     tracing::debug!(
         base = format_args!("{:#x}", loaded.base()),
         preferred = format_args!("{:#x}", loaded.info.image_base),
