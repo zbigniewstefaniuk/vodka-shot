@@ -23,6 +23,7 @@ const PARTS: usize = 4;
 const FILLER_COLOUR: [f32; 4] = [0.75; 4];
 const TINT_COLOUR: [f32; 4] = [0.5; 4];
 const ANY_DEVICE: usize = 8;
+const HALF_AS_FLOAT16: u16 = 0x3800;
 
 static POOL_BASE: AtomicUsize = AtomicUsize::new(0);
 
@@ -307,4 +308,79 @@ fn the_tinted_shadow_colour_outlives_another_member_on_hardware() {
     let tinted = changed_texels_after_another_member(DXGI_FORMAT_B5G5R5A1_UNORM);
     println!("tinted sun shadow target: {tinted} texels overwritten by the other member");
     assert_eq!(tinted, 0);
+}
+
+fn write_unordered(
+    list: &HostList,
+    texture: &PoolTexture,
+    colour: &[f32; 4],
+) -> [ID3D12DescriptorHeap; 2] {
+    let host = host().unwrap();
+    let heaps = [
+        D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,
+        D3D12_DESCRIPTOR_HEAP_FLAG_NONE,
+    ]
+    .map(|flags| {
+        let desc = D3D12_DESCRIPTOR_HEAP_DESC {
+            Type: D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
+            NumDescriptors: 1,
+            Flags: flags,
+            NodeMask: 0,
+        };
+        unsafe {
+            host.device
+                .CreateDescriptorHeap::<ID3D12DescriptorHeap>(&desc)
+        }
+        .unwrap()
+    });
+    let resource = &texture.copy.texture;
+    list.note_gpu_work();
+    unsafe {
+        for heap in &heaps {
+            let slot = heap.GetCPUDescriptorHandleForHeapStart();
+            host.device
+                .CreateUnorderedAccessView(resource, None::<&ID3D12Resource>, None, slot);
+        }
+        list.list.SetDescriptorHeaps(&[Some(heaps[0].clone())]);
+        list.list.ClearUnorderedAccessViewFloat(
+            heaps[0].GetGPUDescriptorHandleForHeapStart(),
+            heaps[1].GetCPUDescriptorHandleForHeapStart(),
+            resource,
+            colour,
+            &[],
+        );
+    }
+    heaps
+}
+
+#[test]
+#[ignore = "requires a D3D12 card with enhanced barriers; run each hardware test in isolation"]
+fn a_clearable_texture_keeps_what_shaders_write_on_hardware() {
+    assert!(pool_shares_memory_here());
+    reserve_title_memory();
+    let unordered = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+    let taken = texture(DXGI_FORMAT_R16G16B16A16_FLOAT, unordered, 2048, 1024);
+    for (name, flags) in [("no discard", 0), ("discard", BARRIER_FLAG_DISCARD)] {
+        let [other, second] = place_pool(POOL_BASE.load(Relaxed), [filler(), taken]);
+        let made = unsafe { second.copy.texture.GetDesc() };
+        assert!(made.Flags.contains(D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET));
+        let list = host().unwrap().new_list().unwrap();
+        title_barriers(&list, &[other.moved(NOTHING, TARGET, BARRIER_FLAG_DISCARD)]);
+        fill(&list, &other, &FILLER_COLOUR);
+        title_barriers(
+            &list,
+            &[
+                other.moved(TARGET, NOTHING, 0),
+                second.moved(NOTHING, UNORDERED, flags),
+            ],
+        );
+        let _heaps = write_unordered(&list, &second, &TINT_COLOUR);
+        title_barriers(&list, &[second.moved(UNORDERED, COPY_FROM, 0)]);
+        let wrong = bytes_of(&list, &second)
+            .chunks_exact(2)
+            .filter(|channel| u16::from_le_bytes([channel[0], channel[1]]) != HALF_AS_FLOAT16)
+            .count();
+        println!("{name}: {wrong} channels differ from what was written");
+        assert_eq!(wrong, 0, "{name}");
+    }
 }

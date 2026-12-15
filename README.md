@@ -9,11 +9,12 @@
 | Textures the title discards for its shaders read as zero, as on the console | Fringes along water and leftovers of other passes |
 | 32 MiB buffer heaps on cards under 7 GB | Less idle video memory, so fewer textures are pushed out |
 
-Two GPU tests check the memory behaviour, and both pass on an RTX 2060 6 GB. The picture in the game has not been compared before and after yet. Close the game, then run each test on its own:
+Three GPU tests check the memory behaviour, and all pass on an RTX 2060 6 GB. The picture in the game has not been compared before and after yet. Close the game, then run each test on its own:
 
 ```powershell
 cargo test --locked -p larp-gpu --lib -- --ignored --exact --nocapture barriers::pool_zeros_hardware_test::a_texture_taken_for_shaders_reads_zero_on_hardware
 cargo test --locked -p larp-gpu --lib -- --ignored --exact --nocapture barriers::pool_zeros_hardware_test::the_tinted_shadow_colour_outlives_another_member_on_hardware
+cargo test --locked -p larp-gpu --lib -- --ignored --exact --nocapture barriers::pool_zeros_hardware_test::a_clearable_texture_keeps_what_shaders_write_on_hardware
 ```
 
 To compare with upstream's memory layout in the same scene, set `LARP_ALIAS_OWN=26` and `LARP_CARD_HEAP_MB=64`, then restart the game.
