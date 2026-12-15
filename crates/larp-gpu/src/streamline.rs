@@ -651,10 +651,10 @@ fn load(device: &ID3D12Device) -> Result<Api, String> {
     };
     // Kept for the run: Streamline may read the preferences' strings later.
     // Its own folder first, then DLSS's (the module's comment).
-    let dlss = std::env::var_os("LARP_DLSS_PATH").filter(|p| !p.is_empty());
+    let dlss = crate::dlss::model_folder();
     let paths: &'static [*const u16] = Box::leak(
         std::iter::once(dir.as_os_str())
-            .chain(dlss.as_deref())
+            .chain(dlss.as_deref().map(std::ffi::OsStr::new))
             .map(|p| Box::leak(wide(p).into_boxed_slice()).as_ptr())
             .collect::<Vec<_>>()
             .into_boxed_slice(),

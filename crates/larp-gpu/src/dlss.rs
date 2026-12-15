@@ -140,6 +140,16 @@ fn asked_upscaler() -> u32 {
 /// Missing hooks, a partial patch or an unknown build leave this unset.
 static BUDGETED_OUTPUT: OnceLock<(u32, u32)> = OnceLock::new();
 
+const MODEL_FOLDER: &str = "dlss";
+
+pub(crate) fn model_folder() -> Option<String> {
+    let named = std::env::var("LARP_DLSS_PATH").ok().filter(|path| !path.trim().is_empty());
+    named.or_else(|| {
+        let beside = std::env::current_exe().ok()?.with_file_name(MODEL_FOLDER);
+        beside.is_dir().then(|| beside.to_string_lossy().into_owned())
+    })
+}
+
 pub(crate) fn settled_output() -> Option<(u32, u32)> {
     BUDGETED_OUTPUT.get().copied()
 }
@@ -827,7 +837,7 @@ pub fn prepare() -> Result<String, String> {
         )
     };
     // The model's folder (plus any Reflex 2 latewarp folder), searched after the program's own.
-    let model = std::env::var("LARP_DLSS_PATH").ok().filter(|p| !p.trim().is_empty());
+    let model = model_folder();
     let mut extra_dirs: Vec<String> = Vec::new();
     for extra in [
         std::env::var("LARP_LATEWARP_PATH").ok(),
