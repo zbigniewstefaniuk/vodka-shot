@@ -20,6 +20,8 @@
 - Read `LARP_*` options from `vodka-shot.env` beside `vodka.exe`, for launchers that pass none to a custom source. `LARP_TITLE_ARGS` holds the game's own arguments.
 - Look for DLSS in the `dlss` folder beside `vodka.exe` when `LARP_DLSS_PATH` is not set.
 
+- Fix coloured dashed stripes over lit surfaces, which came with the split recording of lighting in 0.7.4. Two parts of the pass shared the game's lighting values without waiting for each other. The split and its saved time stay. Ported from [#2784](https://github.com/skuza-oss/vodka/pull/2784) by `@lixonik`.
+
 ### Processor time on six cores
 - **No exceptions for `insertq` on Intel:** The game uses this AMD instruction in 19 places, and each run of one was an illegal-instruction exception on other processors. Ordinary instructions now do the same work, put in before the game starts. `LARP_PATCH_INSERTQ=0` brings the exceptions back, and `LARP_CLZERO_STATS=1` logs how many there are (`veh_emulated`). The idea is `@startRED`'s in [#1252](https://github.com/skuza-oss/vodka/pull/1252).
 - **Constants kept across draws that write nothing (`epochs`):** Mesh draws and dispatches whose shaders only read buffers no longer end the buffer bindings kept for the next draw. Shaders that store to buffers, unknown code and replacement shaders still do. Adapted from [#2864](https://github.com/skuza-oss/vodka/pull/2864) by `@lixonik`.
