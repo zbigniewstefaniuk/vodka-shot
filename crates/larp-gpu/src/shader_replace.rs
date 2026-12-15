@@ -3,8 +3,9 @@
 //!
 //! The folder ([`folder`]) is `LARP_SHADER_REPLACE=<folder>` when that is
 //! set, else the first that exists of `shader-replace` in the executable's
-//! folder (a distribution's layout) and `..\..\shader-replace` from it (the
-//! build tree: the executable is `target\<target>\<profile>\vodka.exe`,
+//! folder (a distribution's layout), `..\shader-replace` and
+//! `..\..\shader-replace` from it (the build tree: the executable is
+//! `target\<profile>\vodka.exe` or `target\<target>\<profile>\vodka.exe`,
 //! and the build compiles the replacements into `target\shader-replace`).
 //! `larp run` and `translate` stop at their start, with the folders
 //! they looked for, when none is found or it cannot be read ([`open`]):
@@ -594,18 +595,16 @@ impl Replacements {
     }
 }
 
-/// The replacements' folder: `LARP_SHADER_REPLACE` when set, else the
-/// first that exists of `<executable's folder>\shader-replace` and
-/// `<executable's folder>\..\..\shader-replace`.
+const FOLDERS_SEARCHED: usize = 3;
+
 fn folder() -> Result<PathBuf, String> {
     if let Some(dir) = std::env::var_os("LARP_SHADER_REPLACE") {
         return Ok(PathBuf::from(dir));
     }
     let exe = std::env::current_exe()
         .map_err(|e| format!("no replacement shaders: the executable's folder is not known ({e})"))?;
-    let at = exe.parent().unwrap_or(Path::new("."));
     let looked: Vec<PathBuf> =
-        [Some(at), at.parent().and_then(Path::parent)].into_iter().flatten().map(|d| d.join("shader-replace")).collect();
+        exe.ancestors().skip(1).take(FOLDERS_SEARCHED).map(|d| d.join("shader-replace")).collect();
     looked.iter().find(|d| d.is_dir()).cloned().ok_or_else(|| {
         let looked: Vec<String> = looked.iter().map(|d| d.display().to_string()).collect();
         format!(
