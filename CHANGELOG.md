@@ -5,7 +5,7 @@
 ### Shared render target memory
 - **Rainbow bands in sunlight:** Keep the tinted sun shadow colour, depth and coverage targets out of the shared alias pool. The host stores the title's 16-bit colour in 32 bits, so the target reaches past its own pages to memory that other passes write. This is the likely cause of the bands, found by reading the passes and a session log, and not confirmed in the game yet. `LARP_ALIAS_OWN` still replaces every automatic rule.
 - **Focus mode bands:** Keep the output-sized R8G8B8A8 and R8G8 targets apart as well, adapted from [#2434](https://github.com/skuza-oss/vodka/pull/2434) by `@vriken`.
-- **Leftovers of other passes:** Give a pooled texture zeros when the title discards it into a layout its shaders read or write, as the console does. Ported from `larpcity/larp#6026` (`@Yahiake`), `#6271` (`@aptenstudio`) and `#6604` (`@vanya890`), GPL-3.0-or-later.
+- **Leftovers of other passes (off by default):** `LARP_POOL_ZEROS=1` gives a pooled texture zeros when the title discards it into a layout its shaders read or write, and logs each kind of texture once. It is off because one session with it had almost black shadows, with the cause not known yet. Ported from `larpcity/larp#6026` (`@Yahiake`), `#6271` (`@aptenstudio`) and `#6604` (`@vanya890`), GPL-3.0-or-later.
 - When the card has no room, the isolation is given up in steps, the new rules first.
 
 ### Memory on 6 GB cards
@@ -16,6 +16,7 @@
 - Build for `x86-64-v3` (AVX2) by default, as the release script does. A plain `cargo build`, and launchers that build a custom runner, made a baseline `x86-64` program. An explicit `RUSTFLAGS` still replaces it.
 - Find the replacement shaders of a plain `cargo build` in `target\shader-replace`. The program stopped at its start with `no replacement shaders` unless they were copied beside it.
 - Run as a Series S when `--console` is not given. The Series X profile needs far more video memory than a 6 GB card has. `--console series-x` still selects it.
+- Look for DLSS in the `dlss` folder beside `vodka.exe` when `LARP_DLSS_PATH` is not set.
 
 ## 0.7.5 - 1-click Reflex 2 Frame Warp runtime installer
 
