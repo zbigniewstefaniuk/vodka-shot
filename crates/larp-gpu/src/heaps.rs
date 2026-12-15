@@ -112,6 +112,8 @@ const CARD_KINDS: [Kind; 2] = [Kind::Card, Kind::CardTilesFixed];
 /// (LarpCity PR #5691.)
 const SMALL_CARD_HEAP: u64 = 64 << 20;
 const SMALL_CARD: u64 = 10 << 30;
+const SIX_GB_CARD_HEAP: u64 = 32 << 20;
+const SIX_GB_CARD_MOST: u64 = 7 << 30;
 
 /// The heap size for a card of `dedicated` bytes of its own memory (0:
 /// unknown).
@@ -130,6 +132,15 @@ fn heap_size() -> u64 {
     // Before the host is made the default, not kept: each heap keeps its own size.
     let Some(host) = crate::host::host() else { return HEAP };
     *SIZE.get_or_init(|| heap_size_for(host.adapter_memory()))
+}
+
+fn card_heap_size_for(dedicated: u64) -> u64 {
+    if (1..SIX_GB_CARD_MOST).contains(&dedicated) { SIX_GB_CARD_HEAP } else { heap_size_for(dedicated) }
+}
+
+fn card_heap_size() -> u64 {
+    static SIZE: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    crate::host::host().map_or(HEAP, |host| *SIZE.get_or_init(|| card_heap_size_for(host.adapter_memory())))
 }
 
 // Isolate the buffer part of iguessrob's LarpCity #4574, following Fr4nzz's
@@ -168,7 +179,8 @@ fn heap_size_of(kind: Kind) -> u64 {
     } else {
         None
     };
-    selected_heap_size(kind, heap_size, card)
+    let automatic = if kind == Kind::Card { card_heap_size } else { heap_size };
+    selected_heap_size(kind, automatic, card)
 }
 
 impl Kind {
@@ -1054,6 +1066,16 @@ mod tests {
         assert_eq!(heap_size_for(0), HEAP);
         assert!(SMALL_CARD_HEAP >= 2 * MOST);
         assert_eq!(SMALL_CARD_HEAP % STEP, 0);
+    }
+
+    #[test]
+    fn six_gb_cards_get_card_heaps_of_one_largest_buffer() {
+        assert_eq!(card_heap_size_for(4 << 30), SIX_GB_CARD_HEAP);
+        assert_eq!(card_heap_size_for(6 << 30), SIX_GB_CARD_HEAP);
+        assert_eq!(card_heap_size_for(8 << 30), SMALL_CARD_HEAP);
+        assert_eq!(card_heap_size_for(12 << 30), HEAP);
+        assert_eq!(card_heap_size_for(0), HEAP);
+        assert!(SIX_GB_CARD_HEAP >= MOST && SIX_GB_CARD_HEAP.is_multiple_of(STEP));
     }
 }
 
