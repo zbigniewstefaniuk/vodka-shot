@@ -1,3 +1,23 @@
+# VODKA SHOT
+
+**A small pour of [VODKA](https://github.com/skuza-oss/vodka) for RTX cards with 6 GB of memory.** This fork was made on 2026-12-15 from VODKA 0.7.5. It targets picture corruption on cards that share render target memory. Everything below this section is upstream's documentation and still applies.
+
+| Change | What it targets |
+| --- | --- |
+| Tinted sun shadow targets keep memory of their own | Rainbow bands and coloured speckles where sunlight falls through blinds and windows |
+| Output-sized colour and motion targets keep memory of their own | Colour bands in Focus mode |
+| Textures the title discards for its shaders read as zero, as on the console | Fringes along water and leftovers of other passes |
+| 32 MiB buffer heaps on cards under 7 GB | Less idle video memory, so fewer textures are pushed out |
+
+Two GPU tests check the memory behaviour, and both pass on an RTX 2060 6 GB. The picture in the game has not been compared before and after yet. Close the game, then run each test on its own:
+
+```powershell
+cargo test --locked -p larp-gpu --lib -- --ignored --exact --nocapture barriers::pool_zeros_hardware_test::a_texture_taken_for_shaders_reads_zero_on_hardware
+cargo test --locked -p larp-gpu --lib -- --ignored --exact --nocapture barriers::pool_zeros_hardware_test::the_tinted_shadow_colour_outlives_another_member_on_hardware
+```
+
+To compare with upstream's memory layout in the same scene, set `LARP_ALIAS_OWN=26` and `LARP_CARD_HEAP_MB=64`, then restart the game.
+
 # VODKA
 
 **[💬 Join VODKA on Fluxer](https://fluxer.gg/KWtkSeP9)** · **[☕ Support on Ko-fi](https://ko-fi.com/skuza)**

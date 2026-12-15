@@ -1,5 +1,16 @@
 # Changelog
 
+## VODKA SHOT 0.7.5 - picture fixes for 6 GB cards
+
+### Shared render target memory
+- **Rainbow bands in sunlight:** Keep the tinted sun shadow colour, depth and coverage targets out of the shared alias pool. The host stores the title's 16-bit colour in 32 bits, so the target reaches past its own pages to memory that other passes write. This is the likely cause of the bands, found by reading the passes and a session log, and not confirmed in the game yet. `LARP_ALIAS_OWN` still replaces every automatic rule.
+- **Focus mode bands:** Keep the output-sized R8G8B8A8 and R8G8 targets apart as well, adapted from [#2434](https://github.com/skuza-oss/vodka/pull/2434) by `@vriken`.
+- **Leftovers of other passes:** Give a pooled texture zeros when the title discards it into a layout its shaders read or write, as the console does. Ported from `larpcity/larp#6026` (`@Yahiake`), `#6271` (`@aptenstudio`) and `#6604` (`@vanya890`), GPL-3.0-or-later.
+- When the card has no room, the isolation is given up in steps, the new rules first.
+
+### Memory on 6 GB cards
+- Use 32 MiB card buffer heaps under 7 GB of video memory. `LARP_CARD_HEAP_MB` still overrides the size.
+
 ## 0.7.5 - 1-click Reflex 2 Frame Warp runtime installer
 
 **Upgrading from v0.7.2, v0.7.3, or v0.7.4?** Keep your existing shader cache. v0.7.5 preserves **100% of existing CPU VSH5 shader translations and cached PSO blobs** with **zero full shader rebuild**.
