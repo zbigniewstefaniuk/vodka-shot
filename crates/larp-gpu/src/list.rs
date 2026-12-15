@@ -3172,6 +3172,14 @@ pub fn translator_priority() -> i32 {
     thin::priority()
 }
 
+pub fn storage_priority_undone() -> bool {
+    crate::undo::Change::StoragePriority.undone()
+}
+
+pub fn read_landed(after: std::time::Duration) {
+    thin::read_landed(after);
+}
+
 /// Whether list calls are written down and translated by threads of ours
 /// (`LARP_DEFER_LISTS=1`/`auto`).
 pub(crate) fn thin_on() -> bool {

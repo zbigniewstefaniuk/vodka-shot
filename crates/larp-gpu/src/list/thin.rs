@@ -99,6 +99,7 @@ mod trace;
 mod trial;
 use trace::RecordingTrace;
 use trial::Way;
+pub(super) use trial::read_landed;
 
 /// `LARP_DEFER_LISTS=auto` ([`adapt`]).
 static AUTO: OnceLock<bool> = OnceLock::new();
@@ -144,6 +145,7 @@ fn trial_frame(ways: &[Way], now: std::time::Instant) {
         now,
         drawn: crate::draw::drawn(),
         processor_ms: trial::processor_ms(),
+        reads: trial::Reads::landed(),
         cap_ms: crate::frame::interval_ms(),
     });
     if trial.way() != before {
@@ -157,7 +159,10 @@ fn trial_frame(ways: &[Way], now: std::time::Instant) {
             faster_in = standing.faster_in,
             frame_ratio = format_args!("{:.3}", standing.frame_ratio),
             processor_ratio = format_args!("{:.3}", standing.processor_ratio),
+            cores = format_args!("{:.2}", standing.cores),
             uneven_ratio = format_args!("{:.3}", standing.uneven_ratio),
+            read_ratio = format_args!("{:.3}", standing.read_ratio),
+            read_ms = format_args!("{:.1}", standing.read_ms),
             "trial (LARP_TRIAL): medians over the rounds, below 1 is better than the first way"
         );
     }
