@@ -20,6 +20,9 @@
 - Read `LARP_*` options from `vodka-shot.env` beside `vodka.exe`, for launchers that pass none to a custom source. `LARP_TITLE_ARGS` holds the game's own arguments.
 - Look for DLSS in the `dlss` folder beside `vodka.exe` when `LARP_DLSS_PATH` is not set.
 
+### Processor time on six cores
+- **Comparing settings in one session:** `LARP_TRIAL` switches between ways to record lists every 4 seconds and logs how each compares with the first, from the same places in the game. `LARP_TRIAL=3,title,5,3+2` compares three translator threads with the title's own threads translating, five translators, and three with the title's threads helping when two recordings wait. A single value keeps one way for the whole session.
+
 ## 0.7.5 - 1-click Reflex 2 Frame Warp runtime installer
 
 **Upgrading from v0.7.2, v0.7.3, or v0.7.4?** Keep your existing shader cache. v0.7.5 preserves **100% of existing CPU VSH5 shader translations and cached PSO blobs** with **zero full shader rebuild**.

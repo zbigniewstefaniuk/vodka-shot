@@ -75,7 +75,7 @@ pub(super) struct Window {
 }
 
 impl Window {
-    fn add(&mut self, ms: f64, step: Option<f64>, draws: f64) {
+    pub(super) fn add(&mut self, ms: f64, step: Option<f64>, draws: f64) {
         self.frames += 1;
         self.ms += ms;
         self.worst = self.worst.max(ms);
@@ -86,20 +86,31 @@ impl Window {
         }
     }
 
-    fn draws(&self) -> f64 {
+    pub(super) fn frames(&self) -> u32 {
+        self.frames
+    }
+
+    pub(super) fn draws(&self) -> f64 {
         self.draws / f64::from(self.frames.max(1))
+    }
+
+    pub(super) fn mean(&self) -> f64 {
+        self.ms / f64::from(self.frames.max(1))
+    }
+
+    pub(super) fn uneven(&self) -> f64 {
+        self.steps / f64::from(self.steps_n.max(1))
     }
 
     /// Mean frame time, plus [`UNEVEN`] times the mean change from one frame
     /// to the next, plus [`TAIL`] times the longest frame's distance above the
     /// mean, ms; `None` if the window says nothing.
-    fn score(&self) -> Option<f64> {
+    pub(super) fn score(&self) -> Option<f64> {
         if self.frames < 3 || self.draws() < FEW_DRAWS {
             return None;
         }
-        let mean = self.ms / f64::from(self.frames);
-        let uneven = if self.steps_n > 0 { self.steps / f64::from(self.steps_n) } else { 0.0 };
-        Some(mean + UNEVEN * uneven + TAIL * (self.worst - mean).max(0.0))
+        let mean = self.mean();
+        Some(mean + UNEVEN * self.uneven() + TAIL * (self.worst - mean).max(0.0))
     }
 }
 

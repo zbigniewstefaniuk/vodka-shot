@@ -48,7 +48,7 @@
 
 use super::*;
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::*};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::*};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 
 use crate::draw::{IndexView, VertexView};
@@ -96,22 +96,80 @@ pub(crate) fn on() -> bool {
 
 mod adapt;
 mod trace;
+mod trial;
 use trace::RecordingTrace;
+use trial::Way;
 
 /// `LARP_DEFER_LISTS=auto` ([`adapt`]).
 static AUTO: OnceLock<bool> = OnceLock::new();
-/// Whether threads of ours translate what is handed over now (always with
-/// `LARP_DEFER_LISTS=1`; as [`adapt`] decides with `auto`).
-static DEFERRING: AtomicBool = AtomicBool::new(true);
+static BACKLOG: AtomicUsize = AtomicUsize::new(Way::NO_BACKLOG);
+static TRANSLATORS: AtomicUsize = AtomicUsize::new(MOST_THREADS);
 static ADAPT: Mutex<Option<adapt::Adapt>> = Mutex::new(None);
+static TRIAL: Mutex<Option<trial::Trial>> = Mutex::new(None);
 
-fn deferring() -> bool {
-    DEFERRING.load(Relaxed)
+fn recorder_translates(waiting: usize) -> bool {
+    waiting >= BACKLOG.load(Relaxed) && !REWRITING.get()
+}
+
+fn take_way(way: Way) {
+    let ready = held(&READY);
+    BACKLOG.store(way.backlog, Relaxed);
+    TRANSLATORS.store(way.translators, Relaxed);
+    drop(ready);
+    WORK.notify_all();
+    RESTED.notify_all();
+}
+
+fn trial_ways() -> &'static [Way] {
+    static WAYS: OnceLock<Vec<Way>> = OnceLock::new();
+    WAYS.get_or_init(|| {
+        let ways = trial::ways(std::env::var(trial::SWITCH).ok().as_deref(), threads());
+        if !ways.is_empty() {
+            tracing::info!(ways = %ways.iter().map(Way::to_string).collect::<Vec<_>>().join(","), "trial (LARP_TRIAL): on");
+        }
+        ways
+    })
+}
+
+fn spawned() -> usize {
+    trial_ways().iter().map(|way| way.translators).fold(threads(), usize::max)
+}
+
+fn trial_frame(now: std::time::Instant) {
+    let ways = trial_ways();
+    if ways.is_empty() {
+        return;
+    }
+    let mut trial = held(&TRIAL);
+    let trial = trial.get_or_insert_with(|| trial::Trial::new(ways.to_vec(), now));
+    let before = trial.way();
+    let standings = trial.frame(trial::Sample {
+        now,
+        drawn: crate::draw::drawn(),
+        processor_ms: trial::processor_ms(),
+        cap_ms: crate::frame::interval_ms(),
+    });
+    if trial.way() != before {
+        take_way(trial.way());
+    }
+    for standing in standings.into_iter().flatten() {
+        tracing::info!(
+            way = %standing.way,
+            against = %ways[0],
+            rounds = standing.rounds,
+            faster_in = standing.faster_in,
+            frame_ratio = format_args!("{:.3}", standing.frame_ratio),
+            processor_ratio = format_args!("{:.3}", standing.processor_ratio),
+            uneven_ratio = format_args!("{:.3}", standing.uneven_ratio),
+            "trial (LARP_TRIAL): medians over the rounds, below 1 is better than the first way"
+        );
+    }
 }
 
 /// A frame the title presented (`crate::host`'s meter): with
 /// `LARP_DEFER_LISTS=auto`, tells [`adapt`], which may switch who translates.
 pub(crate) fn frame(now: std::time::Instant) {
+    trial_frame(now);
     if !AUTO.get().copied().unwrap_or(false) {
         return;
     }
@@ -121,7 +179,7 @@ pub(crate) fn frame(now: std::time::Instant) {
         adapt::Adapt::new(now)
     });
     let verdict = adapt.frame(now, crate::draw::drawn());
-    DEFERRING.store(adapt.defer(), Relaxed);
+    BACKLOG.store(if adapt.defer() { Way::NO_BACKLOG } else { 0 }, Relaxed);
     if let Some(v) = verdict {
         tracing::info!(
             ours = v.defer,
@@ -328,15 +386,17 @@ impl Front {
             // chunk too, in order.
             return;
         }
-        // Not deferring: translated here, at once, as without the deferral
-        // ([`adapt`]). Not while this thread rewrites a global table: the
-        // translation would wait for the rewrite it is inside.
-        if !deferring() && !REWRITING.get() {
+        if recorder_translates(0) {
             recording.clone().run_guarded();
             return;
         }
         let wake = {
             let mut ready = held(&READY);
+            if recorder_translates(ready.queue.len()) {
+                drop(ready);
+                recording.clone().run_guarded();
+                return;
+            }
             if recording.required.load(Acquire) {
                 ready.queue.push_front(recording.clone());
             } else {
@@ -484,6 +544,7 @@ impl ReadyQueue {
 /// Recordings with words to translate, waiting for a thread.
 static READY: Mutex<ReadyQueue> = Mutex::new(ReadyQueue::new());
 static WORK: Condvar = Condvar::new();
+static RESTED: Condvar = Condvar::new();
 
 // Ordinary hand-offs stay FIFO. When a blocking submission is waiting, a worker
 // draining a non-required background list yields at the very next chunk boundary
@@ -1336,7 +1397,8 @@ pub(super) fn priority() -> i32 {
 }
 
 fn start() {
-    let n = threads();
+    let n = spawned();
+    take_way(trial_ways().first().copied().unwrap_or(Way { translators: n, backlog: Way::NO_BACKLOG }));
     let prio_mode = priority_mode();
     let fast_cores = fast_cores_enabled();
     let by_size = largest_first();
@@ -1374,6 +1436,10 @@ fn start() {
                         ready = held(&READY);
                     }
                     loop {
+                        if slot >= TRANSLATORS.load(Relaxed) {
+                            ready = RESTED.wait(ready).unwrap_or_else(|e| e.into_inner());
+                            continue;
+                        }
                         if let Some(r) = take_ready(&mut ready.queue, SUBMITTING.load(Acquire) != 0, by_size) {
                             break r;
                         }
@@ -1713,7 +1779,7 @@ static LOCKS: [[Shard; SHARDS]; TABLES] = [const { [const { Shard(std::sync::RwL
 /// the others.
 fn lanes() -> usize {
     static LANES: OnceLock<usize> = OnceLock::new();
-    *LANES.get_or_init(|| threads().min(MOST_THREADS) + 1)
+    *LANES.get_or_init(|| spawned().min(MOST_THREADS) + 1)
 }
 
 thread_local! {

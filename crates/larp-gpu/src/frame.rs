@@ -139,6 +139,10 @@ impl FrameClock {
     }
 }
 
+pub(crate) fn interval_ms() -> f64 {
+    clock().timer.as_ref().map_or(0.0, |timer| timer.interval.as_secs_f64() * 1000.0)
+}
+
 fn clock() -> std::sync::MutexGuard<'static, FrameClock> {
     CLOCK.lock().unwrap_or_else(|e| e.into_inner())
 }
