@@ -10,6 +10,10 @@
 
 ### Memory on 6 GB cards
 - Use 32 MiB card buffer heaps under 7 GB of video memory. `LARP_CARD_HEAP_MB` still overrides the size.
+- Report the buffer copies alive and the heaps they keep in the `card memory summary` log line (`copies_alive_mb`, `copy_heaps_mb`).
+
+### Builds from source
+- Build for `x86-64-v3` (AVX2) by default, as the release script does. A plain `cargo build`, and launchers that build a custom runner, made a baseline `x86-64` program. An explicit `RUSTFLAGS` still replaces it.
 
 ## 0.7.5 - 1-click Reflex 2 Frame Warp runtime installer
 
