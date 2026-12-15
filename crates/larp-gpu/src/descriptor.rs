@@ -618,9 +618,11 @@ static SHAPE_INDEX: [std::sync::atomic::AtomicU32; SHAPES * 2] =
 /// its high bits in [`SHAPE_INDEX`].
 fn shape_hash(shape: &Shape) -> u64 {
     let mut h = u64::from(shape.0);
-    for &word in shape.1.iter().chain(&shape.2) {
-        h = (h ^ u64::from(word)).wrapping_mul(0x9E37_79B9_7F4A_7C15);
-        h ^= h >> 29;
+    for words in [&shape.1, &shape.2] {
+        for &[low, high] in words.as_chunks::<2>().0 {
+            h = (h ^ (u64::from(high) << 32 | u64::from(low))).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+            h ^= h >> 32;
+        }
     }
     h
 }
@@ -695,31 +697,35 @@ thread_local! {
         const { std::cell::RefCell::new(Vec::new()) };
 }
 
-/// The number of `shape` ([`Views::shape`]): from the thread's own list
-/// where it is there, else from [`SHAPE_INDEX`], and under [`VIEWS`]' lock
-/// only for a shape that has none yet.
-fn shape_number(shape: Shape) -> Option<u32> {
-    #[cfg(feature = "diagnostics")]
-    let had = |by: usize| SHAPES_NUMBERED[by].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let h = shape_hash(&shape);
-    let set = (h as usize) & (SHAPE_NUMBERS_SETS - 1);
+fn shape_number_set(h: u64) -> usize {
+    (h as usize) & (SHAPE_NUMBERS_SETS - 1)
+}
+
+fn own_shape_number(shape: &Shape, h: u64) -> Option<u32> {
     let known = SHAPE_NUMBERS.with_borrow_mut(|kept| {
-        let ways = kept.get_mut(set)?;
-        if let Some(c) = &ways[0] && c.hash == h && c.shape == shape {
+        let ways = kept.get_mut(shape_number_set(h))?;
+        if let Some(c) = &ways[0] && c.hash == h && c.shape == *shape {
             return Some(c.number);
         }
-        if let Some(c) = &ways[1] && c.hash == h && c.shape == shape {
+        if let Some(c) = &ways[1] && c.hash == h && c.shape == *shape {
             let number = c.number;
             ways.swap(0, 1);
             return Some(number);
         }
         None
     });
-    if known.is_some() {
-        #[cfg(feature = "diagnostics")]
-        had(0);
-        return known;
-    }
+    #[cfg(feature = "diagnostics")]
+    SHAPES_NUMBERED[0].fetch_add(u64::from(known.is_some()), std::sync::atomic::Ordering::Relaxed);
+    known
+}
+
+/// The number of `shape` ([`Views::shape`]), whose hash is `h`, which the
+/// thread's own list does not hold ([`own_shape_number`]): from
+/// [`SHAPE_INDEX`], and under [`VIEWS`]' lock only for a shape that has none
+/// yet. The thread's own list holds it afterwards.
+fn shape_number(shape: Shape, h: u64) -> Option<u32> {
+    #[cfg(feature = "diagnostics")]
+    let had = |by: usize| SHAPES_NUMBERED[by].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let n = match shape_indexed(&shape, h) {
         Ok(n) => {
             #[cfg(feature = "diagnostics")]
@@ -736,7 +742,7 @@ fn shape_number(shape: Shape) -> Option<u32> {
         if kept.is_empty() {
             kept.resize_with(SHAPE_NUMBERS_SETS, || [None, None]);
         }
-        let ways = &mut kept[set];
+        let ways = &mut kept[shape_number_set(h)];
         ways[1] = ways[0].take();
         ways[0] = Some(CachedShape { hash: h, number: n, shape });
     });
@@ -964,18 +970,20 @@ fn words_for(mut view: View) -> [u32; 2] {
             *resource = crate::resource::placed_desc_key(resource);
             *desc = normalize_placed_desc(*unordered, desc);
             let (shape, address) = shape_of(*unordered, resource, desc);
+            let hash = shape_hash(&shape);
+            let own = own_shape_number(&shape, hash);
             if crate::mips::is_handle(address)
-                && let Some(shape) = shape_number(shape)
+                && let Some(shape) = own.or_else(|| shape_number(shape, hash))
             {
                 return mip_words(shape, address);
             }
             if address >> PLACED_ADDRESS_BITS == 0 {
-                if !crate::mips::is_handle(address)
+                if own.is_none()
+                    && !crate::mips::is_handle(address)
                     && resource[0] == 1
                     && setnames::enabled()
                 {
                     let len = (u64::from(resource[4]) | u64::from(resource[5]) << 32).max(1);
-                    let hash = shape_hash(&shape);
                     if shape_indexed(&shape, hash).is_err()
                         && crate::regions::in_graphics_heap(address as usize, address.saturating_add(len) as usize)
                         && !setnames::recurring(hash)
@@ -984,7 +992,7 @@ fn words_for(mut view: View) -> [u32; 2] {
                         return placed_words(setnames::FRAMED_SHAPE, name);
                     }
                 }
-                if let Some(shape) = shape_number(shape) {
+                if let Some(shape) = own.or_else(|| shape_number(shape, hash)) {
                     #[cfg(feature = "diagnostics")]
                     NAMED_WHOLE[1].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     return placed_words(shape, address);
@@ -2097,6 +2105,62 @@ static FUNCTIONS: Table<24> = {
 #[cfg(test)]
 mod placed_view_tests {
     use super::*;
+
+    const TIMED_ROUNDS: usize = 9;
+
+    struct Scattered(u64);
+
+    impl Scattered {
+        fn below(&mut self, end: usize) -> usize {
+            self.0 = self.0.wrapping_mul(0x5851_F42D_4C95_7F2D).wrapping_add(0x1405_7B7E_F767_814F);
+            (self.0 >> 33) as usize % end
+        }
+    }
+
+    fn median_ns(mut timed: impl FnMut() -> (std::time::Duration, usize)) -> f64 {
+        let mut each: Vec<f64> = (0..TIMED_ROUNDS)
+            .map(|_| {
+                let (took, count) = timed();
+                took.as_nanos() as f64 / count as f64
+            })
+            .collect();
+        each.sort_by(f64::total_cmp);
+        each[TIMED_ROUNDS / 2]
+    }
+
+    #[test]
+    #[ignore = "a timing of an idle PC, said and not asserted"]
+    fn benchmark_words_that_name_placed_buffers() {
+        const SHAPES_OF_THE_SESSION: usize = 300_000;
+        const SHAPES_OF_THE_FRAME: usize = 3_000;
+        const VIEWS_MADE: usize = 100_000;
+        let buffer = |shape: usize, address: u64| {
+            let mut resource = [0u32; 14];
+            (resource[0], resource[4], resource[6]) = (1, shape as u32 * 16 + 16, 1);
+            let mut desc = [0u32; 16];
+            (desc[1], desc[2], desc[6]) = (1, 0x1688, shape as u32 * 4 + 4);
+            (desc[10], desc[11]) = (address as u32, (address >> 32) as u32);
+            View::Placed(false, resource, desc)
+        };
+        for shape in 0..SHAPES_OF_THE_SESSION {
+            if let View::Placed(unordered, resource, desc) = buffer(shape, 0) {
+                let shape = shape_of(unordered, &crate::resource::placed_desc_key(&resource), &desc).0;
+                shape_number(shape, shape_hash(&shape));
+            }
+        }
+        let mut scattered = Scattered(1);
+        let views: Vec<View> = (0..VIEWS_MADE)
+            .map(|n| buffer(scattered.below(SHAPES_OF_THE_FRAME) * 97, 0x10_0000_0000 + n as u64 * 256))
+            .collect();
+        let each = median_ns(|| {
+            let began = std::time::Instant::now();
+            for view in &views {
+                std::hint::black_box(words_for(view.clone()));
+            }
+            (began.elapsed(), VIEWS_MADE)
+        });
+        println!("the record words of a placed buffer view: {each:.1} ns");
+    }
 
     #[test]
     fn heap_offsets_and_old_two_kib_aliases_use_independent_stripes() {
