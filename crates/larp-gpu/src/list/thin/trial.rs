@@ -64,6 +64,15 @@ pub(super) fn ways(asked: Option<&str>, usual: usize) -> Vec<Way> {
 
 static READS: AtomicU64 = AtomicU64::new(0);
 static READS_US: AtomicU64 = AtomicU64::new(0);
+static WAITED_US: AtomicU64 = AtomicU64::new(0);
+
+pub(super) fn submission_waited(us: u64) {
+    WAITED_US.fetch_add(us, Relaxed);
+}
+
+pub(super) fn waited_ms() -> f64 {
+    WAITED_US.load(Relaxed) as f64 / 1e3
+}
 
 pub(in crate::list) fn read_landed(after: Duration) {
     READS_US.fetch_add(after.as_micros() as u64, Relaxed);
@@ -99,10 +108,15 @@ impl Reads {
 struct Measured {
     window: Window,
     processor_ms: f64,
+    waited_ms: f64,
     reads: Reads,
 }
 
 impl Measured {
+    fn waited_per_frame(&self) -> f64 {
+        self.waited_ms / f64::from(self.window.frames().max(1))
+    }
+
     fn processor_per_frame(&self) -> f64 {
         self.processor_ms / f64::from(self.window.frames().max(1))
     }
@@ -118,6 +132,8 @@ struct Ratios {
     processor: Vec<f64>,
     cores: Vec<f64>,
     uneven: Vec<f64>,
+    waited_ms: Vec<f64>,
+    first_waited_ms: Vec<f64>,
     read: Vec<f64>,
     read_ms: Vec<f64>,
 }
@@ -141,6 +157,8 @@ pub(super) struct Standing {
     pub(super) processor_ratio: f64,
     pub(super) cores: f64,
     pub(super) uneven_ratio: f64,
+    pub(super) waited_ms: f64,
+    pub(super) first_waited_ms: f64,
     pub(super) read_ratio: f64,
     pub(super) read_ms: f64,
 }
@@ -150,6 +168,7 @@ pub(super) struct Sample {
     pub(super) now: Instant,
     pub(super) drawn: u64,
     pub(super) processor_ms: f64,
+    pub(super) waited_ms: f64,
     pub(super) reads: Reads,
     pub(super) cap_ms: f64,
 }
@@ -197,6 +216,7 @@ impl Trial {
             if into >= SETTLE {
                 self.current.window.add(ms, step, sample.drawn.saturating_sub(before.drawn) as f64);
                 self.current.processor_ms += (sample.processor_ms - before.processor_ms).max(0.0);
+                self.current.waited_ms += sample.waited_ms - before.waited_ms;
                 self.current.reads.add(sample.reads.since(before.reads));
             }
         }
@@ -228,6 +248,8 @@ impl Trial {
                 continue;
             }
             ratios.frame.push(measured.window.mean() / base.window.mean());
+            ratios.waited_ms.push(measured.waited_per_frame());
+            ratios.first_waited_ms.push(base.waited_per_frame());
             if base.processor_ms > 0.0 {
                 ratios.processor.push(measured.processor_per_frame() / base.processor_per_frame());
                 ratios.cores.push(measured.cores());
@@ -257,6 +279,8 @@ impl Trial {
                 processor_ratio: median(&ratios.processor).unwrap_or(ALIKE),
                 cores: median(&ratios.cores).unwrap_or_default(),
                 uneven_ratio: median(&ratios.uneven).unwrap_or(ALIKE),
+                waited_ms: median(&ratios.waited_ms).unwrap_or_default(),
+                first_waited_ms: median(&ratios.first_waited_ms).unwrap_or_default(),
                 read_ratio: median(&ratios.read).unwrap_or(ALIKE),
                 read_ms: median(&ratios.read_ms).unwrap_or_default(),
             })
@@ -291,18 +315,19 @@ mod tests {
         ms: f64,
         draws: u64,
         processor_ms: f64,
+        waited_ms: f64,
         read_ms: f64,
     }
 
     impl Frame {
         fn new(ms: f64, draws: u64, processor_ms: f64) -> Self {
-            Self { ms, draws, processor_ms, read_ms: 5.0 }
+            Self { ms, draws, processor_ms, waited_ms: 3.0, read_ms: 5.0 }
         }
     }
 
     fn play(trial: &mut Trial, seconds: f64, frame: impl Fn(Way, f64) -> Frame) -> Vec<Vec<Standing>> {
         let start = trial.since;
-        let (mut elapsed, mut drawn, mut processor) = (0.0, 0, 0.0);
+        let (mut elapsed, mut drawn, mut processor, mut waited) = (0.0, 0, 0.0, 0.0);
         let mut reads = Reads::default();
         let mut reports = Vec::new();
         while elapsed < seconds {
@@ -310,11 +335,13 @@ mod tests {
             elapsed += made.ms / 1000.0;
             drawn += made.draws;
             processor += made.processor_ms;
+            waited += made.waited_ms;
             reads.add(Reads { count: 1, us: (made.read_ms * 1e3) as u64 });
             reports.extend(trial.frame(Sample {
                 now: start + Duration::from_secs_f64(elapsed),
                 drawn,
                 processor_ms: processor,
+                waited_ms: waited,
                 reads,
                 cap_ms: CAP_MS,
             }));
@@ -352,7 +379,11 @@ mod tests {
                 _ if way.backlog == 0 => scene * 1.1,
                 _ => scene,
             };
-            Frame { read_ms: if way.translators == 6 { 12.0 } else { 6.0 }, ..Frame::new(ms, 9000, ms * 5.0) }
+            Frame {
+                waited_ms: if way.backlog == 0 { 0.0 } else { 8.0 },
+                read_ms: if way.translators == 6 { 12.0 } else { 6.0 },
+                ..Frame::new(ms, 9000, ms * 5.0)
+            }
         });
         let last = reports.last().unwrap();
         assert!((last[0].frame_ratio - 0.9).abs() < 0.02, "{last:?}");
@@ -360,6 +391,8 @@ mod tests {
         assert_eq!((last[0].faster_in, last[1].faster_in), (last[0].rounds, 0));
         assert!((last[0].processor_ratio - 0.9).abs() < 0.02, "{last:?}");
         assert!((last[0].cores - 5.0).abs() < 0.2, "{last:?}");
+        assert!((last[0].waited_ms - 8.0).abs() < 0.01 && last[1].waited_ms == 0.0, "{last:?}");
+        assert!((last[1].first_waited_ms - 8.0).abs() < 0.01, "{last:?}");
         assert_eq!((last[0].read_ratio, last[0].read_ms), (2.0, 12.0));
         assert_eq!((last[1].read_ratio, last[1].read_ms), (1.0, 6.0));
     }
@@ -391,6 +424,7 @@ mod tests {
                 now: start + Duration::from_secs(second + 1),
                 drawn: second * 9000,
                 processor_ms: 0.0,
+                waited_ms: 0.0,
                 reads: Reads::default(),
                 cap_ms: CAP_MS,
             });
