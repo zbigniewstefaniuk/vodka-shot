@@ -7,9 +7,9 @@
 | Tinted sun shadow targets keep memory of their own | Rainbow bands and coloured speckles where sunlight falls through blinds and windows |
 | Output-sized colour and motion targets keep memory of their own | Colour bands in Focus mode |
 | Off by default, `LARP_POOL_ZEROS=1` turns it on: textures the title discards for its shaders read as zero | Fringes along water and leftovers of other passes |
-| 32 MiB buffer heaps on cards under 7 GB | Less idle video memory, so fewer textures are pushed out |
+| 32 MiB buffer heaps and 4 MiB copy heaps on cards under 7 GB | Less idle video memory, so fewer textures are pushed out |
 
-Three GPU tests check the memory behaviour, and all pass on an RTX 2060 6 GB. The picture in the game has not been compared before and after yet. One session as a Series X with the zeroing on had almost black shadows indoors and outdoors, and the cause is not known yet, so the zeroing is off until it is. Close the game, then run each test on its own:
+Three GPU tests check the memory behaviour, and all pass on an RTX 2060 6 GB. In the game, a session as a Series S with the zeroing off had a correct picture in the two places checked. One session as a Series X with the zeroing on had almost black shadows there, and which of the two caused it is not known, so the zeroing stays off. Close the game, then run each test on its own:
 
 ```powershell
 cargo test --locked -p larp-gpu --lib -- --ignored --exact --nocapture barriers::pool_zeros_hardware_test::a_texture_taken_for_shaders_reads_zero_on_hardware

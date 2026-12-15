@@ -134,8 +134,12 @@ fn heap_size() -> u64 {
     *SIZE.get_or_init(|| heap_size_for(host.adapter_memory()))
 }
 
+pub(crate) fn is_six_gb_card(dedicated: u64) -> bool {
+    (1..SIX_GB_CARD_MOST).contains(&dedicated)
+}
+
 fn card_heap_size_for(dedicated: u64) -> u64 {
-    if (1..SIX_GB_CARD_MOST).contains(&dedicated) { SIX_GB_CARD_HEAP } else { heap_size_for(dedicated) }
+    if is_six_gb_card(dedicated) { SIX_GB_CARD_HEAP } else { heap_size_for(dedicated) }
 }
 
 fn card_heap_size() -> u64 {

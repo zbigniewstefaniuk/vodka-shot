@@ -10,6 +10,7 @@
 
 ### Memory on 6 GB cards
 - Use 32 MiB card buffer heaps under 7 GB of video memory. `LARP_CARD_HEAP_MB` still overrides the size.
+- Place small buffer copies in 4 MiB heaps under 7 GB of video memory, not 16 MiB. One copy in use keeps its whole heap: in a 7 minute session the copies alive stayed near 413 MB while their heaps grew from 432 to 592 MB. The effect in the game is not measured yet.
 - Report the buffer copies alive and the heaps they keep in the `card memory summary` log line (`copies_alive_mb`, `copy_heaps_mb`).
 
 ### Builds from source
