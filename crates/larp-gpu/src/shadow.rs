@@ -2468,9 +2468,9 @@ impl Shadow {
     /// where its host copies share memory (`crate::poolheap`): its bytes
     /// are then another resource's outside its own passes, as on the
     /// console, and it is not zeroed. Another copy of 1 MiB or less is
-    /// placed in a heap shared with other such copies, in a range never
-    /// placed before (`crate::ownedslab`), so it is still zeroed.
-    fn owned_copy(start: u64, len: u64, window: bool) -> Option<Shadow> {
+    /// placed in a heap shared with other such copies (`crate::ownedslab`):
+    /// zeroed as the heap is, or cleared where a copy was before ([`cleared`]).
+    fn owned_copy(start: u64, len: u64, window: bool) -> Option<Arc<Shadow>> {
         let size = len.next_multiple_of(1 << 16);
         let pooled = if window { None } else { crate::poolheap::buffer_where(start as usize, size) }.and_then(|place| {
             let buffer = match &place {
@@ -2486,16 +2486,23 @@ impl Shadow {
             }
             buffer
         });
-        // Else placed with other copies (`crate::ownedslab`), zeroed as a
-        // committed buffer is.
+        let taken = !window && crate::regions::in_taken(start as usize, len as usize);
+        let readback = if taken { crate::copyback::readbacks::of(start as usize, len as usize) } else { None };
+        let range = if readback.is_some() {
+            crate::ownedslab::Range::NeverUsed
+        } else {
+            crate::ownedslab::Range::MayBeStale
+        };
         let mut slab = None;
+        let mut stale = false;
         let pooled = pooled.or_else(|| {
-            let (heap, offset, placed) = crate::ownedslab::place(size)?;
-            let buffer = host()?
-                .owned_title_buffer(size, Some((&heap, offset)))
-                .filter(|buffer| crate::poolheap::hold(buffer, &heap))?;
-            slab = Some(placed);
-            Some(buffer)
+            let host = host()?;
+            let copy = crate::ownedslab::card_buffer(size, range, |heap, offset| {
+                host.owned_title_buffer(size, Some((heap, offset)))
+            })?;
+            slab = copy.slab;
+            stale = copy.stale;
+            Some(copy.buffer)
         });
         let buffer = match pooled {
             Some(buffer) => buffer,
@@ -2509,7 +2516,8 @@ impl Shadow {
         shadow.window = window;
         shadow.owned = true;
         shadow.slab = slab;
-        shadow.taken = !window && crate::regions::in_taken(start as usize, len as usize);
+        shadow.taken = taken;
+        shadow.readback = readback;
         OWNED_LIVE[0].fetch_add(1, Ordering::Relaxed);
         OWNED_LIVE[1].fetch_add(size, Ordering::Relaxed);
         if window {
@@ -2518,7 +2526,6 @@ impl Shadow {
         if shadow.taken {
             TAKEN_LIVE[0].fetch_add(1, Ordering::Relaxed);
             TAKEN_LIVE[1].fetch_add(size, Ordering::Relaxed);
-            shadow.readback = crate::copyback::readbacks::of(start as usize, len as usize);
         }
         tracing::trace!(
             start = format_args!("{start:#x}"),
@@ -2526,7 +2533,7 @@ impl Shadow {
             window,
             "host copy: of memory the GPU owns, made in the card's memory"
         );
-        Some(shadow)
+        Some(cleared(shadow, stale))
     }
 
     /// Whether the memory is the GPU's (`crate::regions::owned`): the
@@ -2687,7 +2694,7 @@ impl Shadow {
     /// [`Shadow::owned_copy`]'s, a buffer in the card's memory of the
     /// object's size on 64 KiB, made zeroed, optionally CPU-mapped; counted
     /// apart from the copies of memory the GPU owns.
-    fn uploaded_copy(object: Arc<crate::bufobj::Object>) -> Option<Shadow> {
+    fn uploaded_copy(object: Arc<crate::bufobj::Object>) -> Option<Arc<Shadow>> {
         let (start, len) = (object.start as u64, object.len as u64);
         let size = len.next_multiple_of(1 << 16);
         // `LARP_OBJECT_DIRECT=1` (opt-in, default off): in card memory the CPU
@@ -2698,11 +2705,11 @@ impl Shadow {
         } else {
             None
         };
-        let (buffer, object_direct, slab) = match direct {
-            Some((buffer, map)) => (buffer, Some(Box::new(objdirect::Direct::new(map))), None),
+        let (buffer, object_direct, slab, stale) = match direct {
+            Some((buffer, map)) => (buffer, Some(Box::new(objdirect::Direct::new(map))), None, false),
             None => match crate::ownedslab::shadow_buffer(size, false) {
-                Some((buffer, placed)) => (buffer, None, Some(placed)),
-                None => (host()?.uav_buffer(crate::hostmem::Pool::Copies, size)?, None, None),
+                Some(copy) => (copy.buffer, None, copy.slab, copy.stale),
+                None => (host()?.uav_buffer(crate::hostmem::Pool::Copies, size)?, None, None, false),
             },
         };
         crate::host::name(&buffer, || format!("buffer object {start:#x}+{len:#x}, uploaded"));
@@ -2716,7 +2723,7 @@ impl Shadow {
         shadow.slab = slab;
         UPLOADED_LIVE[0].fetch_add(1, Ordering::Relaxed);
         UPLOADED_LIVE[1].fetch_add(size, Ordering::Relaxed);
-        Some(shadow)
+        Some(cleared(shadow, stale))
     }
 
     /// `[address, address + len)` cut to the buffer, as offsets in the copy.
@@ -4757,6 +4764,24 @@ pub(crate) fn owned_sends_waiting() -> bool {
     OWNED_WAITING.load(Ordering::Acquire)
 }
 
+fn cleared(copy: Shadow, stale: bool) -> Arc<Shadow> {
+    let copy = Arc::new(copy);
+    if stale {
+        let zeros = crate::ownedslab::zeros().expect("made before a range is used again");
+        let clear = OwnedSend {
+            copy: copy.clone(),
+            upload: zeros.clone(),
+            offset: 0,
+            len: copy.len.next_multiple_of(1 << 16),
+            arena: None,
+        };
+        let mut sends = OWNED_SENDS.lock().unwrap_or_else(|e| e.into_inner());
+        sends.sends.push(clear);
+        OWNED_WAITING.store(true, Ordering::Release);
+    }
+    copy
+}
+
 /// The uploads waiting, in the order they were made, taken by submission
 /// `number`: the caller copies each ahead of the submission's lists and
 /// retires the upload buffers of their own once they are on the queue. The
@@ -5364,6 +5389,8 @@ static LOST: AtomicU64 = AtomicU64::new(0);
 
 #[cfg(test)]
 pub(crate) mod first_upload_tests;
+#[cfg(all(test, windows))]
+mod cleared_tests;
 
 /// [`found`] by the table of title buffers.
 ///
@@ -5451,8 +5478,8 @@ fn lookup(address: u64, len: u64, end: u64) -> Result<Option<Arc<Shadow>>, Uploa
         // Made with no lock held.
         let needs_card = matches!(plan, Plan::Uploaded(_) | Plan::Owned);
         let candidate = match plan {
-            Plan::Uploaded(object) => Shadow::uploaded_copy(object).map(Arc::new),
-            Plan::Owned => Shadow::owned_copy(key.0, bytes, false).map(Arc::new),
+            Plan::Uploaded(object) => Shadow::uploaded_copy(object),
+            Plan::Owned => Shadow::owned_copy(key.0, bytes, false),
             Plan::Fed(from, to) => fed_for(key.0, bytes, from, to)
                 .or_else(|| mirrored(key.0, bytes, false).map(Arc::new)),
             Plan::Mirrored => mirrored(key.0, bytes, false).map(Arc::new),
@@ -5669,16 +5696,16 @@ fn mirrored(start: u64, len: u64, card_only: bool) -> Option<Shadow> {
     let mut spilled = false;
     let mut slab = None;
     let make_host = || {
-        let placed = crate::ownedslab::shadow_buffer(size, true).and_then(|(buffer, place)| {
+        let placed = crate::ownedslab::shadow_buffer(size, true).and_then(|copy| {
             let mut data = std::ptr::null_mut();
             // SAFETY: a fresh resource placed in the CPU-visible WRITE_BACK
             // pool. A failed mapping drops the resource and its slab charge.
-            unsafe { buffer.Map(0, None, Some(&mut data)) }.ok()?;
+            unsafe { copy.buffer.Map(0, None, Some(&mut data)) }.ok()?;
             if data.is_null() {
                 return None;
             }
-            slab = Some(place);
-            Some((buffer, data.cast::<u8>()))
+            slab = copy.slab;
+            Some((copy.buffer, data.cast::<u8>()))
         });
         placed.or_else(|| host.shared_buffer(crate::hostmem::Pool::Copies, size))
     };
@@ -5999,7 +6026,7 @@ fn make_window(
     // buffer and texture objects only).
     if crate::regions::owned(start as usize, len as usize) {
         crate::regions::refused(crate::regions::Refused::Window, address as usize, (end - address) as usize);
-        return Shadow::owned_copy(start, len, true).map(Arc::new);
+        return Shadow::owned_copy(start, len, true);
     }
     // Partly over a taken buffer (`crate::wcheap`): mirrored as any window,
     // its bytes there title memory's (counted, and said).

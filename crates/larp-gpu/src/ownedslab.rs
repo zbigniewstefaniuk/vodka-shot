@@ -25,13 +25,16 @@
 //! copy is committed on its own until copies are let go. So the heaps
 //! kept never pass twice the most bytes of copies alive at once, the slack
 //! and the heap being filled; a committed buffer each kept the bytes alive.
+//!
+//! **Cards under 7 GB** place copies in `crate::heaps` instead ([`reuse`]):
+//! there a range is placed again, and cleared first ([`CopyBuffer::stale`]).
 
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 
 use windows::Win32::Graphics::Direct3D12::{
     D3D12_HEAP_DESC, D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS, D3D12_HEAP_PROPERTIES,
-    D3D12_HEAP_TYPE_DEFAULT, ID3D12Heap,
+    D3D12_HEAP_TYPE_DEFAULT, ID3D12Heap, ID3D12Resource,
 };
 
 /// The bytes of a heap.
@@ -206,7 +209,11 @@ pub(crate) struct CardUse {
 }
 
 pub(crate) fn card_use() -> CardUse {
-    CardUse { alive: COUNTS.live.load(Relaxed), heaps: COUNTS.kept.load(Relaxed) }
+    let reused = crate::heaps::usage(crate::heaps::Kind::CardCopies);
+    CardUse {
+        alive: COUNTS.live.load(Relaxed) + reused.heaps - reused.free,
+        heaps: COUNTS.kept.load(Relaxed) + reused.heaps,
+    }
 }
 
 /// Owned-copy slab placement defaults on (VGLALALA, vodka#1634).
@@ -215,9 +222,57 @@ fn enabled() -> bool {
     crate::perf_flags::env_bool(&ON, "LARP_COPY_SLAB", "owned-copy slab heaps")
 }
 
-/// A fresh range for an owned copy, or None to commit on its own.
-pub(crate) fn place(size: u64) -> Option<(ID3D12Heap, u64, Placed)> {
-    place_owned(&SLABS, size, enabled(), || make(false))
+fn reuse() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    crate::heaps::on_six_gb_card()
+        && crate::perf_flags::env_bool(&ON, "LARP_COPY_REUSE", "freed ranges of small copies used again")
+}
+
+pub(crate) struct CopyBuffer {
+    pub(crate) buffer: ID3D12Resource,
+    pub(crate) slab: Option<Placed>,
+    pub(crate) stale: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Range {
+    NeverUsed,
+    MayBeStale,
+}
+
+pub(crate) fn zeros() -> Option<&'static ID3D12Resource> {
+    static ZEROS: std::sync::OnceLock<Option<ID3D12Resource>> = std::sync::OnceLock::new();
+    ZEROS
+        .get_or_init(|| {
+            let buffer = crate::host::host()?.uav_buffer(crate::hostmem::Pool::Copies, LARGEST)?;
+            crate::host::name(&buffer, || "zeros for copies in ranges used before".to_owned());
+            Some(buffer)
+        })
+        .as_ref()
+}
+
+pub(crate) fn card_buffer(
+    size: u64,
+    range: Range,
+    make_buffer: impl FnOnce(&ID3D12Heap, u64) -> Option<ID3D12Resource>,
+) -> Option<CopyBuffer> {
+    if size == 0 || size > LARGEST || !enabled() {
+        return None;
+    }
+    if range == Range::MayBeStale && reuse() && zeros().is_some() {
+        let device = &crate::host::host()?.device;
+        let placed = crate::heaps::place(
+            device,
+            crate::heaps::Kind::CardCopies,
+            crate::hostmem::Pool::Copies,
+            size,
+            make_buffer,
+        )?;
+        return Some(CopyBuffer { buffer: placed.buffer, slab: None, stale: placed.stale });
+    }
+    let (heap, offset, placed) = place_owned(&SLABS, size, true, || make(false))?;
+    let buffer = make_buffer(&heap, offset).filter(|buffer| crate::poolheap::hold(buffer, &heap))?;
+    Some(CopyBuffer { buffer, slab: Some(placed), stale: false })
 }
 
 fn place_owned<H: Clone>(
@@ -237,22 +292,22 @@ fn place_owned<H: Clone>(
 /// Adapted from larpcity/larp#5400. Retain the heap on the resource
 /// itself before publishing it, including when it is a staging buffer
 /// whose lifetime can extend past the shadow's.
-pub(crate) fn shadow_buffer(size: u64, shared: bool) -> Option<(windows::Win32::Graphics::Direct3D12::ID3D12Resource, Placed)> {
+pub(crate) fn shadow_buffer(size: u64, shared: bool) -> Option<CopyBuffer> {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     if size == 0 || size > LARGEST || !crate::perf_flags::env_bool(&ON, "LARP_SHADOW_SLABS", "pool small shadow buffers") {
         return None;
     }
-    let (heap, offset, placed) = if shared {
-        place_owned(&SHARED, size, true, || make(true))?
+    let host = crate::host::host()?;
+    let place_buffer = |heap: &ID3D12Heap, offset| host.uav_buffer_from(heap, offset, size);
+    let copy = if shared {
+        let (heap, offset, placed) = place_owned(&SHARED, size, true, || make(true))?;
+        let buffer = place_buffer(&heap, offset).filter(|buffer| crate::poolheap::hold(buffer, &heap))?;
+        CopyBuffer { buffer, slab: Some(placed), stale: false }
     } else {
-        place(size)?
+        card_buffer(size, Range::MayBeStale, place_buffer)?
     };
-    let buffer = crate::host::host()?.uav_buffer_from(&heap, offset, size)?;
-    if !crate::poolheap::hold(&buffer, &heap) {
-        return None;
-    }
-    crate::host::note_buffer(if shared { "shared" } else { "unordered access" }, &buffer, size);
-    Some((buffer, placed))
+    crate::host::note_buffer(if shared { "shared" } else { "unordered access" }, &copy.buffer, size);
+    Some(copy)
 }
 
 fn properties(shared: bool) -> D3D12_HEAP_PROPERTIES {
@@ -424,6 +479,72 @@ mod tests {
         };
         let (small, large) = (kept_with(|| SIX_GB_CARD_SLAB), kept_with(|| HEAP));
         assert!(2 * small < large, "small {small} large {large}");
+    }
+
+    #[test]
+    fn a_replayed_session_keeps_heaps_for_the_copies_alive_only() {
+        use crate::heaps::session_model::{
+            COPIES_ALIVE_MB, COPY_HEAPS_LOGGED_MB, Heaps, MIB, Random, follows_the_log, mean,
+        };
+        const KEPT_FOR_THE_SESSION: u64 = COPIES_ALIVE_MB[0] * MIB / 4 * 3;
+        const MADE_TOGETHER: usize = 8;
+        const REPLACED_EACH_SAMPLE: usize = 50;
+        const LARGE_EVERY: usize = 64;
+
+        struct Made {
+            never_reused: Option<Placed>,
+            reused: crate::heaps::session_model::Piece,
+            bytes: u64,
+        }
+
+        let counts = counts();
+        let mut never_reused = Slabs::<u32> { counts, now: None, heap_bytes: || SIX_GB_CARD_SLAB };
+        let mut reused = Heaps::new(SIX_GB_CARD_SLAB);
+        let mut random = Random::new();
+        let mut kept_for_the_session = Vec::new();
+        let mut alive: Vec<Vec<Made>> = Vec::new();
+        let mut alive_bytes = 0;
+        let mut logged_way = Vec::new();
+        let mut new_way = Vec::new();
+        for target in COPIES_ALIVE_MB.map(|mb| mb * MIB) {
+            let mut to_release = REPLACED_EACH_SAMPLE.min(alive.len());
+            while to_release > 0 || alive_bytes > target {
+                for made in alive.swap_remove(random.below(alive.len())) {
+                    drop(made.never_reused);
+                    reused.give_back(made.reused);
+                    alive_bytes -= made.bytes;
+                }
+                to_release = to_release.saturating_sub(1);
+            }
+            while alive_bytes < target {
+                let mut together = Vec::new();
+                for _ in 0..MADE_TOGETHER {
+                    let bytes = if random.below(LARGE_EVERY) == 0 { LARGEST } else { ALIGN };
+                    let placed = never_reused.place(bytes, || Some(0)).map(|(_, _, placed)| placed);
+                    together.push(Made { never_reused: placed, reused: reused.take(bytes), bytes });
+                    alive_bytes += bytes;
+                }
+                if alive_bytes < KEPT_FOR_THE_SESSION {
+                    kept_for_the_session.extend(together);
+                } else {
+                    alive.push(together);
+                }
+            }
+            logged_way.push(counts.kept.load(Relaxed) / MIB);
+            new_way.push(reused.usage().heaps / MIB);
+        }
+        for (name, heaps) in [
+            ("copies alive", COPIES_ALIVE_MB.as_slice()),
+            ("heaps logged", &COPY_HEAPS_LOGGED_MB),
+            ("heaps with ranges never reused", &logged_way),
+            ("heaps with ranges reused", &new_way),
+        ] {
+            let most = heaps.iter().max().unwrap();
+            eprintln!("{name}: mean {} MB, most {most} MB, last {} MB", mean(heaps), heaps.last().unwrap());
+        }
+        assert!(follows_the_log(&logged_way, &COPY_HEAPS_LOGGED_MB));
+        let beyond_alive = |heaps: &[u64]| mean(heaps) - mean(&COPIES_ALIVE_MB);
+        assert!(5 * beyond_alive(&new_way) < beyond_alive(&logged_way));
     }
 
     #[test]

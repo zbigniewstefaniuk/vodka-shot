@@ -10,8 +10,11 @@
 
 ### Memory on 6 GB cards
 - Use 32 MiB card buffer heaps under 7 GB of video memory. `LARP_CARD_HEAP_MB` still overrides the size.
-- Place small buffer copies in 4 MiB heaps under 7 GB of video memory, not 16 MiB. One copy in use keeps its whole heap: in a 7 minute session the copies alive stayed near 413 MB while their heaps grew from 432 to 592 MB. The effect in the game is not measured yet.
+- Place small buffer copies in 4 MiB heaps under 7 GB of video memory, not 16 MiB.
+- **Memory of freed copies used again:** Give the range of a small buffer copy to the next one once no submission and no descriptor uses it. Before, one copy in use kept its whole heap: in a 24 minute session with 398 to 487 MB of copies in use, their heaps grew from 436 to 760 MB. A range used before is cleared on the card ahead of the copy's first use, so the last copy's bytes are never read. In a replay of that session the heaps hold 459 MB on average, not 616. The effect in the game is not measured yet. Only under 7 GB of video memory; `LARP_COPY_REUSE=0` turns it off. Adapted from [#1441](https://github.com/skuza-oss/vodka/pull/1441) by `@adwen-007` and its variant `feat/slab-reuse` by `@Antoniazog493`.
+- **Streamed geometry in heaps of its own:** Give each 4 MiB chunk of streamed geometry its own heap under 7 GB of video memory. The chunks shared 32 MiB heaps with short-lived buffers, and one chunk left in a heap kept all of it. In a replay of the same session the free space of these heaps falls from 164 to 76 MB on average. More heaps are made, about 0.4 ms each on an RTX 2060 where a 32 MiB heap takes 1.6 ms. The effect in the game is not measured yet. `LARP_GEOMETRY_TILE_HEAPS=0` turns it off. Adapted from [#2457](https://github.com/skuza-oss/vodka/pull/2457) by `@Arkenoz`, whose geometry part comes from [#971](https://github.com/skuza-oss/vodka/pull/971) by `@weedeater-png`.
 - Report the buffer copies alive and the heaps they keep in the `card memory summary` log line (`copies_alive_mb`, `copy_heaps_mb`).
+- Report the heaps of buffers, ray tracing and geometry and their free space in the `card memory summary` log line (`buffer_heaps_mb`, `buffer_heaps_free_mb`, `ray_tracing_heaps_mb`, `ray_tracing_heaps_free_mb`, `geometry_heaps_mb`, `geometry_heaps_free_mb`).
 
 ### Builds from source
 - Build for `x86-64-v3` (AVX2) by default, as the release script does. A plain `cargo build`, and launchers that build a custom runner, made a baseline `x86-64` program. An explicit `RUSTFLAGS` still replaces it.

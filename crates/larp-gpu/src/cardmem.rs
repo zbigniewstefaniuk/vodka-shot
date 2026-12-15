@@ -549,6 +549,9 @@ fn summary(level: u32, pool: u64, pool_budget: u64, refused: u64, f: Figures, in
         .collect::<Vec<_>>()
         .join(", ");
     let free = mb(a.free[crate::hostmem::Place::Card as usize]);
+    let buffers = crate::heaps::usage(crate::heaps::Kind::Card);
+    let ray_tracing = crate::heaps::usage(crate::heaps::Kind::CardTilesFixed);
+    let geometry = crate::heaps::usage(crate::heaps::Kind::CardGeometry);
     let copies = crate::ownedslab::card_use();
     #[cfg(windows)]
     let [ram_mb, committed_mb, pc_ram_free_mb, pc_commit_free_mb] = host_memory_mb();
@@ -561,6 +564,12 @@ fn summary(level: u32, pool: u64, pool_budget: u64, refused: u64, f: Figures, in
         pc_ram_free_mb,
         pc_commit_free_mb,
         free_in_layer_heaps_mb = free,
+        buffer_heaps_mb = mb(buffers.heaps),
+        buffer_heaps_free_mb = mb(buffers.free),
+        ray_tracing_heaps_mb = mb(ray_tracing.heaps),
+        ray_tracing_heaps_free_mb = mb(ray_tracing.free),
+        geometry_heaps_mb = mb(geometry.heaps),
+        geometry_heaps_free_mb = mb(geometry.free),
         copies_alive_mb = mb(copies.alive),
         copy_heaps_mb = mb(copies.heaps),
         card_mb = mb(f.used),
