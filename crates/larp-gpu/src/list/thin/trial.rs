@@ -1,6 +1,7 @@
 use std::time::{Duration, Instant};
 
 use super::adapt::Window;
+use crate::undo::Undone;
 
 pub(super) const SWITCH: &str = "LARP_TRIAL";
 const WINDOW: Duration = Duration::from_secs(4);
@@ -10,37 +11,46 @@ const LIKE_DRAWS: f64 = 0.20;
 const CAP_MARGIN: f64 = 1.03;
 const TITLE_THREADS: &str = "title";
 const BACKLOG_MARK: char = '+';
+const UNDO_MARK: char = '-';
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Way {
     pub(super) translators: usize,
     pub(super) backlog: usize,
+    pub(super) undone: Undone,
 }
 
 impl Way {
     pub(super) const NO_BACKLOG: usize = usize::MAX;
 
+    pub(super) fn deferring(translators: usize) -> Self {
+        Self { translators, backlog: Self::NO_BACKLOG, undone: Undone::NONE }
+    }
+
     fn parse(text: &str, usual: usize) -> Option<Self> {
-        let text = text.trim();
-        if text.eq_ignore_ascii_case(TITLE_THREADS) {
-            return Some(Self { translators: usual, backlog: 0 });
+        let mut parts = text.trim().split(UNDO_MARK);
+        let threads = parts.next()?;
+        let undone = parts.try_fold(Undone::NONE, Undone::with)?;
+        if threads.eq_ignore_ascii_case(TITLE_THREADS) {
+            return Some(Self { translators: usual, backlog: 0, undone });
         }
-        let (translators, backlog) = match text.split_once(BACKLOG_MARK) {
+        let (translators, backlog) = match threads.split_once(BACKLOG_MARK) {
             Some((translators, backlog)) => (translators, backlog.parse().ok()?),
-            None => (text, Self::NO_BACKLOG),
+            None => (threads, Self::NO_BACKLOG),
         };
         let translators = translators.parse().ok().filter(|n| (1..=super::MOST_THREADS).contains(n))?;
-        Some(Self { translators, backlog })
+        Some(Self { translators, backlog, undone })
     }
 }
 
 impl std::fmt::Display for Way {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self.backlog {
-            0 => f.write_str(TITLE_THREADS),
-            Self::NO_BACKLOG => write!(f, "{}", self.translators),
-            backlog => write!(f, "{}{BACKLOG_MARK}{backlog}", self.translators),
+            0 => f.write_str(TITLE_THREADS)?,
+            Self::NO_BACKLOG => write!(f, "{}", self.translators)?,
+            backlog => write!(f, "{}{BACKLOG_MARK}{backlog}", self.translators)?,
         }
+        self.undone.names().try_for_each(|name| write!(f, "{UNDO_MARK}{name}"))
     }
 }
 
@@ -248,18 +258,19 @@ mod tests {
         assert_eq!(
             ways(Some("3, title,6,4+2"), 3),
             [
-                Way { translators: 3, backlog: Way::NO_BACKLOG },
-                Way { translators: 3, backlog: 0 },
-                Way { translators: 6, backlog: Way::NO_BACKLOG },
-                Way { translators: 4, backlog: 2 },
+                Way::deferring(3),
+                Way { backlog: 0, ..Way::deferring(3) },
+                Way::deferring(6),
+                Way { backlog: 2, ..Way::deferring(4) },
             ]
         );
-        assert_eq!(ways(Some("5"), 3), [Way { translators: 5, backlog: Way::NO_BACKLOG }]);
-        for asked in [None, Some(""), Some("0"), Some("3,99"), Some("3,nonsense")] {
+        assert_eq!(ways(Some("5"), 3), [Way::deferring(5)]);
+        for asked in [None, Some(""), Some("0"), Some("3,99"), Some("3,nonsense"), Some("3,3-other")] {
             assert!(ways(asked, 3).is_empty(), "{asked:?}");
         }
-        let named: Vec<String> = ways(Some("3,title,4+2"), 3).iter().map(Way::to_string).collect();
-        assert_eq!(named, ["3", "title", "4+2"]);
+        let names = "3,title-queue,4+2,3-queue";
+        let named: Vec<String> = ways(Some(names), 3).iter().map(Way::to_string).collect();
+        assert_eq!(named.join(","), names);
     }
 
     #[test]

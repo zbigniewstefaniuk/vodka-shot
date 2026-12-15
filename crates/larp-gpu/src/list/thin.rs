@@ -115,6 +115,7 @@ fn take_way(way: Way) {
     let ready = held(&READY);
     BACKLOG.store(way.backlog, Relaxed);
     TRANSLATORS.store(way.translators, Relaxed);
+    way.undone.apply();
     drop(ready);
     WORK.notify_all();
     RESTED.notify_all();
@@ -1398,7 +1399,7 @@ pub(super) fn priority() -> i32 {
 
 fn start() {
     let n = spawned();
-    take_way(trial_ways().first().copied().unwrap_or(Way { translators: n, backlog: Way::NO_BACKLOG }));
+    take_way(trial_ways().first().copied().unwrap_or(Way::deferring(n)));
     let prio_mode = priority_mode();
     let fast_cores = fast_cores_enabled();
     let by_size = largest_first();
