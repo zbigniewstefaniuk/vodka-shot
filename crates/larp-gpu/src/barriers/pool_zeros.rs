@@ -1,6 +1,7 @@
+use std::collections::HashSet;
 use std::mem::{size_of_val, transmute_copy};
 use std::ops::Range;
-use std::sync::OnceLock;
+use std::sync::{LazyLock, Mutex, OnceLock, PoisonError};
 
 use windows::Win32::Graphics::Direct3D12::*;
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT;
@@ -19,6 +20,7 @@ const TYPELESS_FORMATS: [u32; 22] = [
     1, 5, 9, 15, 19, 23, 27, 33, 39, 44, 48, 53, 60, 70, 73, 76, 79, 82, 90, 92, 94, 97,
 ];
 const TRANSPARENT_BLACK: [f32; 4] = [0.0; 4];
+pub(super) const SWITCH: &str = "LARP_POOL_ZEROS";
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Zeroing {
@@ -45,6 +47,12 @@ struct TexelBox {
     depth: u32,
 }
 
+pub(super) fn enabled() -> bool {
+    static ENABLED: LazyLock<bool> =
+        LazyLock::new(|| std::env::var(SWITCH).is_ok_and(|value| value.trim() == "1"));
+    *ENABLED
+}
+
 pub(super) fn zeroing(layout: [u32; 2], flags: u32, desc: &D3D12_RESOURCE_DESC) -> Option<Zeroing> {
     let [before, after] = layout;
     let taken_with_discard = before == LAYOUT_UNDEFINED
@@ -68,7 +76,7 @@ pub(super) fn zeroing(layout: [u32; 2], flags: u32, desc: &D3D12_RESOURCE_DESC) 
 }
 
 pub(crate) fn clearable(flags: u32, format: u32, samples: u32) -> bool {
-    clearable_where(flags, format, samples, renders_to)
+    enabled() && clearable_where(flags, format, samples, renders_to)
 }
 
 fn clearable_where(flags: u32, format: u32, samples: u32, renders: impl Fn(u32) -> bool) -> bool {
@@ -122,12 +130,41 @@ pub(super) fn record_zeros(list: &HostList, textures: &[Texture], zeroed: &[Zero
         let Some(texture) = detour.there.resource() else {
             continue;
         };
+        log_once(texture, detour);
         match detour.zeroing {
             Zeroing::Clear => clear(host, list, texture, detour.there.sub),
             Zeroing::Copy => copy_zeros(host, list, texture, detour.there.sub),
         }
     }
     record(&list.list7, &[], &back);
+}
+
+fn log_once(texture: &ID3D12Resource, detour: &Detour) {
+    static LOGGED: LazyLock<Mutex<HashSet<(i32, u64, u32, u16, u32)>>> =
+        LazyLock::new(Mutex::default);
+    let desc = unsafe { texture.GetDesc() };
+    let layout = detour.back.layout[1];
+    let key = (
+        desc.Format.0,
+        desc.Width,
+        desc.Height,
+        desc.DepthOrArraySize,
+        layout,
+    );
+    let mut logged = LOGGED.lock().unwrap_or_else(PoisonError::into_inner);
+    if logged.insert(key) {
+        tracing::info!(
+            format = desc.Format.0,
+            width = desc.Width,
+            height = desc.Height,
+            depth = desc.DepthOrArraySize,
+            mips = desc.MipLevels,
+            flags = desc.Flags.0,
+            layout,
+            zeroing = ?detour.zeroing,
+            "alias pool: a discarded texture is given zeros"
+        );
+    }
 }
 
 fn detours(textures: &[Texture], zeroed: &[Zeroed]) -> Vec<Detour> {

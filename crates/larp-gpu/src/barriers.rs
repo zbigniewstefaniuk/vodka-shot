@@ -1162,7 +1162,7 @@ impl Read {
         }
         let depth_unordered = crate::resource::depth_and_unordered(resource);
         let resource = copy.texture.as_raw();
-        let zeroing = (r.layout[0] == LAYOUT_UNDEFINED && copy.shares_memory())
+        let zeroing = (r.layout[0] == LAYOUT_UNDEFINED && copy.shares_memory() && pool_zeros::enabled())
             .then(|| unsafe { copy.texture.GetDesc() })
             .and_then(|desc| pool_zeros::zeroing(r.layout, r.flags, &desc));
         let at = match self.copies.iter().position(|c| std::sync::Arc::ptr_eq(c, &copy)) {

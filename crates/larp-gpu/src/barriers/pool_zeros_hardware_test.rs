@@ -217,7 +217,10 @@ fn stale_bytes(bytes: &[u8]) -> usize {
 }
 
 fn pool_shares_memory_here() -> bool {
-    unsafe { std::env::set_var("LARP_ALIAS_SHARE", "1") };
+    unsafe {
+        std::env::set_var("LARP_ALIAS_SHARE", "1");
+        std::env::set_var(super::pool_zeros::SWITCH, "1");
+    };
     host().is_some()
 }
 
