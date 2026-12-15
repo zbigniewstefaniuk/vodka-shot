@@ -184,6 +184,15 @@ static SHARED_COUNTS: Counts = Counts {
 static SLABS: Mutex<Slabs<ID3D12Heap>> = Mutex::new(Slabs { counts: &COUNTS, now: None });
 static SHARED: Mutex<Slabs<ID3D12Heap>> = Mutex::new(Slabs { counts: &SHARED_COUNTS, now: None });
 
+pub(crate) struct CardUse {
+    pub(crate) alive: u64,
+    pub(crate) heaps: u64,
+}
+
+pub(crate) fn card_use() -> CardUse {
+    CardUse { alive: COUNTS.live.load(Relaxed), heaps: COUNTS.kept.load(Relaxed) }
+}
+
 /// Owned-copy slab placement defaults on (VGLALALA, vodka#1634).
 fn enabled() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
