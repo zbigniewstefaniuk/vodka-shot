@@ -16,6 +16,9 @@
 - Report the buffer copies alive and the heaps they keep in the `card memory summary` log line (`copies_alive_mb`, `copy_heaps_mb`).
 - Report the heaps of buffers, ray tracing and geometry and their free space in the `card memory summary` log line (`buffer_heaps_mb`, `buffer_heaps_free_mb`, `ray_tracing_heaps_mb`, `ray_tracing_heaps_free_mb`, `geometry_heaps_mb`, `geometry_heaps_free_mb`).
 
+### Crashes
+- **NVIDIA driver crash while playing (`nvwgf2umx.dll`, `0xC0000409`):** Only one thread at a time makes the first bind of a pipeline. `LARP_PSO_FIRST_BIND_LOCK=0` turns this off. Ported from [#2656](https://github.com/skuza-oss/vodka/pull/2656) by `@HombaGay420`. One player with this crash confirmed the fix there. In a crash dump of the RTX 2060 no second thread was binding, but three D3D threads were recompiling pipelines in the background, so it may not cover every case.
+
 ### Builds from source
 - Build for `x86-64-v3` (AVX2) by default, as the release script does. A plain `cargo build`, and launchers that build a custom runner, made a baseline `x86-64` program. An explicit `RUSTFLAGS` still replaces it.
 - Find the replacement shaders of a plain `cargo build` in `target\shader-replace`. The program stopped at its start with `no replacement shaders` unless they were copied beside it.
