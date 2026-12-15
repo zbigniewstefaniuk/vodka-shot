@@ -992,6 +992,7 @@ extern "system" fn close(this: This) -> HRESULT {
     if !this.is_null() {
         // SAFETY: the title passes one of our lists; closed on its recording thread.
         let list = unsafe { recording(this) };
+        list.state.heap_pass_ended();
         if let Some(host) = list.host.as_ref() {
             list.state.flush_kept(host);
             host.close_title();

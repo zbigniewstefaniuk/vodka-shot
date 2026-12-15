@@ -6,16 +6,18 @@ pub(crate) enum Change {
     ReadEpochs,
     StoragePriority,
     ReflexSleep,
+    HeapPass,
 }
 
 static UNDONE: AtomicU32 = AtomicU32::new(Undone::NONE.0);
 
 impl Change {
-    const NAMED: [(Self, &str); 4] = [
+    const NAMED: [(Self, &str); 5] = [
         (Self::PieceQueue, "queue"),
         (Self::ReadEpochs, "epochs"),
         (Self::StoragePriority, "storage"),
         (Self::ReflexSleep, "reflex"),
+        (Self::HeapPass, "pass"),
     ];
 
     const fn bit(self) -> u32 {
