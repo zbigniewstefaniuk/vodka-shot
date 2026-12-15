@@ -268,7 +268,7 @@ mod tests {
         for asked in [None, Some(""), Some("0"), Some("3,99"), Some("3,nonsense"), Some("3,3-other")] {
             assert!(ways(asked, 3).is_empty(), "{asked:?}");
         }
-        let names = "3,title-queue,4+2,3-queue";
+        let names = "3,title-queue,4+2,3-queue-epochs";
         let named: Vec<String> = ways(Some(names), 3).iter().map(Way::to_string).collect();
         assert_eq!(named.join(","), names);
     }

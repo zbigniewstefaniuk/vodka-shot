@@ -3,12 +3,13 @@ use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Change {
     PieceQueue,
+    ReadEpochs,
 }
 
 static UNDONE: AtomicU32 = AtomicU32::new(Undone::NONE.0);
 
 impl Change {
-    const NAMED: [(Self, &str); 1] = [(Self::PieceQueue, "queue")];
+    const NAMED: [(Self, &str); 2] = [(Self::PieceQueue, "queue"), (Self::ReadEpochs, "epochs")];
 
     const fn bit(self) -> u32 {
         1 << self as u32
@@ -45,8 +46,8 @@ mod tests {
 
     #[test]
     fn changes_are_undone_by_name() {
-        let queue = Undone::NONE.with("Queue").unwrap();
-        assert_eq!(queue.names().collect::<Vec<_>>(), ["queue"]);
+        let both = Undone::NONE.with("Epochs").and_then(|undone| undone.with("queue")).unwrap();
+        assert_eq!(both.names().collect::<Vec<_>>(), ["queue", "epochs"]);
         assert_eq!(Undone::NONE.with("other"), None);
         assert_eq!(Undone::NONE.names().count(), 0);
     }
