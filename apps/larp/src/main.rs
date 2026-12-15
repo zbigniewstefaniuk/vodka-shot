@@ -14,7 +14,7 @@ mod launch_options;
 mod mips;
 mod mods;
 mod pieces;
-#[cfg(feature = "profile-training")]
+#[cfg(profile_training)]
 mod profile_training;
 mod rain;
 mod run;
@@ -274,7 +274,7 @@ fn main() -> Result<()> {
     // Logs the whole marker so link-time optimisation cannot drop its text.
     tracing::info!(build = std::hint::black_box(BUILD_ID), "vodka build");
     tracing::info!(?saved_options, "launch options");
-    #[cfg(feature = "profile-training")]
+    #[cfg(profile_training)]
     profile_training::start()?;
     larp_tracy::thread_name("larp-main");
     larp_tracy::wait_for_profiler();
