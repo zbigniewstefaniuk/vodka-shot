@@ -17,6 +17,8 @@ cargo test --locked -p larp-gpu --lib -- --ignored --exact --nocapture barriers:
 cargo test --locked -p larp-gpu --lib -- --ignored --exact --nocapture barriers::pool_zeros_hardware_test::a_clearable_texture_keeps_what_shaders_write_on_hardware
 ```
 
+Launchers that build a custom source may not pass options to it. Put them in `vodka-shot.env` beside `vodka.exe`, one `LARP_NAME=value` a line. `LARP_TITLE_ARGS=-skipToIIS` skips the intro. Options the launcher does pass win over the file.
+
 To compare with upstream's memory layout in the same scene, set `LARP_ALIAS_OWN=26` and `LARP_CARD_HEAP_MB=64`, then restart the game.
 
 # VODKA

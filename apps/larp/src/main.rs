@@ -10,6 +10,7 @@ mod first_person_fov;
 mod heap_events;
 mod hooks;
 mod inspect;
+mod launch_options;
 mod mips;
 mod mods;
 mod pieces;
@@ -252,6 +253,7 @@ enum Console {
 fn main() -> Result<()> {
     #[cfg(windows)]
     tune_allocator();
+    let saved_options = launch_options::load();
     larp_core::logging::init();
     // The baseline launcher inspects this marker before starting a v3 binary
     // on older CPUs. Leave custom builds targeting a lower baseline alone.
@@ -271,6 +273,7 @@ fn main() -> Result<()> {
     std::hint::black_box("VODKA-CPU:x86-64-v3;");
     // Logs the whole marker so link-time optimisation cannot drop its text.
     tracing::info!(build = std::hint::black_box(BUILD_ID), "vodka build");
+    tracing::info!(?saved_options, "launch options");
     #[cfg(feature = "profile-training")]
     profile_training::start()?;
     larp_tracy::thread_name("larp-main");
@@ -347,6 +350,7 @@ fn main() -> Result<()> {
                 mods::start_ultrawide(exe.parent());
                 mods::load_mods();
             }
+            let title_args = launch_options::title_args(title_args);
             run::run(&exe, unimplemented, strict, execute, console, stream_budget, card_budget, &title_args)
         }
         Command::Config => show_config(),
