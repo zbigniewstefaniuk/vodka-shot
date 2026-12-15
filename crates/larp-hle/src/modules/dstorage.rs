@@ -833,6 +833,7 @@ fn work(scheduler: &'static Scheduler, burst: bool, leading: bool) {
             larp_gpu::mips::landed(into, result.is_ok());
         }
         stats::finished(&job.request, *result.as_ref().unwrap_or(&Served::Failed));
+        crate::map_opening::read_served(job.request.destination_size);
         // Release the file handle before taking the scheduler lock and before
         // `Lanes::finish` publishes status completion (larp #5461).
         job.request.release_file();

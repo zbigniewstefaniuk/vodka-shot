@@ -2479,6 +2479,7 @@ extern "system" fn key_state(this: *const Reading, count: u32, out: *mut KeyStat
 extern "system" fn gamepad_state(this: *const Reading, out: *mut PadState) -> bool {
     match &reading(this).value {
         Value::Pad(state) if !out.is_null() => {
+            crate::map_opening::button(state.buttons & VIEW != 0);
             // SAFETY: checked non-null.
             unsafe { out.write(*state) };
             true

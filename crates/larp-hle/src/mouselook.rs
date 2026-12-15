@@ -1362,6 +1362,7 @@ unsafe extern "C" fn map_cam_returned(rax: u64, slot: *mut u64) {
     if !LOGGED_MAP.swap(true, Ordering::Relaxed) {
         tracing::info!("menu mouse: the map is open, its cursor follows the mouse");
     }
+    crate::map_opening::shown();
     if ui_mode() != UiMode::Map {
         let _ = (mm::take_drag(), mm::take_zoom_wheel());
         return;
@@ -1371,6 +1372,7 @@ unsafe extern "C" fn map_cam_returned(rax: u64, slot: *mut u64) {
     if unsafe { ((cam + 0x450) as *const u32).read_unaligned() } != 0 {
         return;
     }
+    crate::map_opening::settled();
     let drag = mm::take_drag();
     let wheel = mm::take_zoom_wheel();
     let follow = mm::map_cursor_active();
