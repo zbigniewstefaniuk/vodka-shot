@@ -44,15 +44,24 @@ fn keep_busy(stop: &AtomicBool) {
     }
 }
 
-#[test]
-#[ignore = "requires D3D12 and an idle PC; a timing, said and not asserted"]
-fn benchmark_submission_waits() {
+fn open_arena() -> usize {
     let reserved = unsafe { VirtualAlloc(std::ptr::null(), ADDRESSES + super::LARGE as usize, MEM_RESERVE, PAGE_NOACCESS) };
     let arena = unsafe { VirtualAlloc(std::ptr::null(), ARENA, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) } as usize;
     assert!(!reserved.is_null() && arena != 0);
     super::open((reserved as usize).next_multiple_of(super::LARGE as usize), ADDRESSES);
     crate::pager::publish_for_test(arena, ARENA);
-    assert!(super::make(arena, 0, arena, PIECE, 0).is_some());
+    arena
+}
+
+pub(crate) fn piece_in_a_new_arena() -> u64 {
+    let arena = open_arena();
+    super::make(arena, 0, arena, PIECE, 0).expect("room for one piece")
+}
+
+#[test]
+#[ignore = "requires D3D12 and an idle PC; a timing, said and not asserted"]
+fn benchmark_submission_waits() {
+    let arena = open_arena();
     let stop = AtomicBool::new(false);
     let mut waits = [Vec::new(), Vec::new()];
     std::thread::scope(|scope| {

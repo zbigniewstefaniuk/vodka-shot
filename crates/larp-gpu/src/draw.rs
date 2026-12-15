@@ -727,6 +727,7 @@ pub(crate) struct State {
     /// resolved 256-byte-aligned GPU VAs for promoted static table CBVs.
     cbv_cache_key: (u64, u64, u64, u64),
     cbv_gpu_cache: crate::host::FastMap<(u64, u32), u64>,
+    piece_first_writes: u64,
     /// `(HostList::id, refresh_epoch, stage::seq, objects_emptied)` for which
     /// `srv_gpu_cache` holds resolved 16-byte-aligned `(gpu_va, bias)` pairs for
     /// promoted static constant-offset table buffer SRVs keyed by `(i, generation, max_bytes)`.
@@ -3779,8 +3780,8 @@ impl Had {
     }
 }
 
-fn ends_read_epoch(pipeline: &HostPipeline) -> bool {
-    Change::ReadEpochs.undone() || pipeline.stages.iter().any(|stage| stage.translated().may_write_buffers())
+fn may_write_buffers(pipeline: &HostPipeline) -> bool {
+    pipeline.stages.iter().any(|stage| stage.translated().may_write_buffers())
 }
 
 /// The root arguments the host list has, by bind point (graphics, compute)
@@ -4125,6 +4126,7 @@ impl State {
             kept_unk,
             cbv_cache_key,
             cbv_gpu_cache,
+            piece_first_writes: _,
             srv_cache_key,
             srv_gpu_cache,
             fed_srv_pad_cache,
@@ -6649,7 +6651,7 @@ impl State {
                 }
             })
         });
-        if ends_read_epoch(p) {
+        if self.ends_read_epoch(may_write_buffers(p)) {
             list.bump_indirect_epoch();
         }
         match p.group_base {
@@ -7486,7 +7488,7 @@ impl State {
             #[cfg(feature = "diagnostics")]
             let recorded = self.record_before(list, false, || format!("mesh {x}"));
             list.note_gpu_work();
-            if Change::ReadEpochs.undone() {
+            if self.ends_read_epoch(false) {
                 list.bump_indirect_epoch();
             }
             // SAFETY: an open list with everything set. List7 inherits DispatchMesh.
@@ -7759,6 +7761,12 @@ impl State {
             self.table_srv_cache_key = key;
             self.table_srv_slot_cache.clear();
         }
+    }
+
+    fn ends_read_epoch(&mut self, writes_buffers: bool) -> bool {
+        let first_writes = crate::pieces::first_writes();
+        let pieces_written = std::mem::replace(&mut self.piece_first_writes, first_writes) != first_writes;
+        writes_buffers || pieces_written || Change::ReadEpochs.undone()
     }
 
     /// Both table CBVs and SRVs backed by constant records can reuse the
@@ -10873,8 +10881,8 @@ impl State {
             self.observe_rr_dispatch(p);
         }
         let epoch_ends = match exec_kind {
-            DISPATCH => ends_read_epoch(p),
-            MESH => Change::ReadEpochs.undone(),
+            DISPATCH => self.ends_read_epoch(may_write_buffers(p)),
+            MESH => self.ends_read_epoch(false),
             _ => false,
         };
         if epoch_ends {
@@ -11931,6 +11939,37 @@ mod tests {
         list.close();
         list.release();
         crate::shadow::unregister(1, base);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "requires an isolated D3D12 device and piece buffer"]
+    fn constants_of_a_piece_are_read_again_after_its_first_write_by_another_list() {
+        const CONSTANTS: u32 = 16;
+        let address = crate::pieces::waits::piece_in_a_new_arena() + 4;
+        let list = crate::host::host().expect("D3D12 host").new_list().unwrap();
+        let mut slot = [0u64; 4];
+        let handle = slot.as_mut_ptr() as u64;
+        crate::descriptor::create_cbv(std::ptr::null_mut(), &[address as u32, (address >> 32) as u32, CONSTANTS, 0], handle);
+        let mut state = State::default();
+        state.set_table(false, 0, handle);
+        let resolve = |state: &mut State| {
+            state.prepare_cbv_cache(list.refresh_key(), list.indirect_epoch(), crate::descriptor::stage::seq());
+            state.promoted_cbv_gpu(&list, false, 0, 0).unwrap()
+        };
+        state.ends_read_epoch(false);
+        let snapshot = resolve(&mut state);
+        assert_eq!(state.cbv_gpu_cache.get(&(address, CONSTANTS)), Some(&snapshot));
+        assert!(!state.ends_read_epoch(false));
+        crate::pieces::gpu_written(address, u64::from(CONSTANTS));
+        assert!(state.ends_read_epoch(false));
+        list.bump_indirect_epoch();
+        assert_ne!(resolve(&mut state), snapshot);
+        crate::pieces::gpu_written(address, u64::from(CONSTANTS));
+        assert!(!state.ends_read_epoch(false));
+        assert!(state.ends_read_epoch(true));
+        list.close();
+        list.release();
     }
 
     #[cfg(windows)]

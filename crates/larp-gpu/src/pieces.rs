@@ -121,7 +121,7 @@ use crate::undo::Change;
 
 mod units;
 #[cfg(all(test, windows))]
-mod waits;
+pub(crate) mod waits;
 use units::FreeUnits;
 
 /// A large buffer's bytes, and a slot of the address range.
@@ -992,6 +992,12 @@ pub(crate) fn readable_unwritten(at: u64, len: u64, reader: Reader) -> Option<u6
     Some(p.system as u64 + (at - a))
 }
 
+static FIRST_WRITES: AtomicU64 = AtomicU64::new(0);
+
+pub(crate) fn first_writes() -> u64 {
+    FIRST_WRITES.load(Relaxed)
+}
+
 /// Shaders were declared to write `[address, address + len)`, piece
 /// addresses (`Shadow::gpu_writes`): the piece is the GPU's from now on.
 /// Counted by asker, kind and bind.
@@ -1004,7 +1010,9 @@ pub(crate) fn gpu_written(address: u64, len: u64) {
         return;
     };
     let Some(p) = s.pieces.get_mut(&a) else { return };
-    p.written = true;
+    if !std::mem::replace(&mut p.written, true) {
+        FIRST_WRITES.fetch_add(1, Relaxed);
+    }
     #[cfg(feature = "diagnostics")]
     {
         WRITERS.note(std::panic::Location::caller(), 1);
