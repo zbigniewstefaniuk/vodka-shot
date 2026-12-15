@@ -136,11 +136,7 @@ fn spawned() -> usize {
     trial_ways().iter().map(|way| way.translators).fold(threads(), usize::max)
 }
 
-fn trial_frame(now: std::time::Instant) {
-    let ways = trial_ways();
-    if ways.is_empty() {
-        return;
-    }
+fn trial_frame(ways: &[Way], now: std::time::Instant) {
     let mut trial = held(&TRIAL);
     let trial = trial.get_or_insert_with(|| trial::Trial::new(ways.to_vec(), now));
     let before = trial.way();
@@ -170,7 +166,14 @@ fn trial_frame(now: std::time::Instant) {
 /// A frame the title presented (`crate::host`'s meter): with
 /// `LARP_DEFER_LISTS=auto`, tells [`adapt`], which may switch who translates.
 pub(crate) fn frame(now: std::time::Instant) {
-    trial_frame(now);
+    if !on() {
+        return;
+    }
+    let ways = trial_ways();
+    if !ways.is_empty() {
+        trial_frame(ways, now);
+        return;
+    }
     if !AUTO.get().copied().unwrap_or(false) {
         return;
     }
