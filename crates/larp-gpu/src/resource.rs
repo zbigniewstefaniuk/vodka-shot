@@ -1165,6 +1165,7 @@ pub(crate) struct HostTexture {
     /// in, which holds the views' reads and the copies out of it). None
     /// for a title texture's host copy.
     rest: Option<u32>,
+    shares_memory: bool,
 }
 
 /// The layouts of a host texture's subresources ([`HostTexture::layouts`]):
@@ -1566,7 +1567,8 @@ fn hosted(this: This, make: bool) -> Option<Made> {
         Backing::Address(at) if !r.host.placed.load(Relaxed) => at as usize,
         _ => 0,
     };
-    let Some((texture, casts)) = host_texture(&r.desc, layout, clear, Some(&r.host.casts), at, None) else {
+    let Some(HostMade { texture, casts, shares_memory }) = host_texture(&r.desc, layout, clear, Some(&r.host.casts), at, None)
+    else {
         r.host.refused.store(true, Relaxed);
         return None;
     };
@@ -1595,6 +1597,7 @@ fn hosted(this: This, make: bool) -> Option<Made> {
         );
     }
     let mut host = HostTexture::new(texture, layout);
+    host.shares_memory = shares_memory;
     host.filled = fills(&r.desc);
     if !casts.is_empty() {
         use crate::formatviews::{N, add};
@@ -1896,6 +1899,7 @@ impl HostTexture {
             casts: Box::default(),
             cast_viewed: std::sync::atomic::AtomicBool::new(false),
             rest: None,
+            shares_memory: false,
         }
     }
 
@@ -2009,6 +2013,10 @@ impl HostTexture {
     /// The host texture's resource flags ([`HostTexture::flags`]).
     pub(crate) fn flags(&self) -> u32 {
         self.flags
+    }
+
+    pub(crate) fn shares_memory(&self) -> bool {
+        self.shares_memory
     }
 
     /// Whether its contents come from title memory: the host GPU neither
@@ -2231,6 +2239,18 @@ fn host_desc(desc: &ResourceDesc) -> ResourceDesc {
     d
 }
 
+fn pool_desc(desc: ResourceDesc) -> ResourceDesc {
+    const TARGET: u32 = 1;
+    let added = if crate::barriers::clearable(desc.flags, desc.format, desc.sample_count) { TARGET } else { 0 };
+    ResourceDesc { flags: desc.flags | added, ..desc }
+}
+
+struct HostMade {
+    texture: windows::Win32::Graphics::Direct3D12::ID3D12Resource,
+    casts: Box<[u32]>,
+    shares_memory: bool,
+}
+
 /// A host texture like the title's: same description, in GPU memory,
 /// without the console's layout and flags. With the formats outside its
 /// family it is castable to (`crate::formatviews::casts_for`; `title`: the
@@ -2250,7 +2270,7 @@ fn host_texture(
     title: Option<&[u32]>,
     at: usize,
     placed_bytes: Option<&mut u64>,
-) -> Option<(windows::Win32::Graphics::Direct3D12::ID3D12Resource, Box<[u32]>)> {
+) -> Option<HostMade> {
     // (The description it is made with: [`host_desc`].)
     use windows::Win32::Graphics::Direct3D12::*;
     if desc.dimension == BUFFER {
@@ -2306,7 +2326,7 @@ fn host_texture(
         if let Some(out) = placed_bytes {
             *out = bytes;
         }
-        return Some((texture, Box::default()));
+        return Some(HostMade { texture, casts: Box::default(), shares_memory: false });
     };
     let device = host.device10()?;
     let mut casts = crate::formatviews::casts_for(d.format, d.flags, d.sample_count, title);
@@ -2331,7 +2351,9 @@ fn host_texture(
         SamplerFeedbackMipRegion: D3D12_MIP_REGION::default(),
     };
     let pooled = std::cell::Cell::new(false);
-    let in_pool = if at != 0 { crate::poolheap::texture(at, &plain) } else { None };
+    let pool_plain = D3D12_RESOURCE_DESC { Flags: D3D12_RESOURCE_FLAGS(pool_desc(d).flags as i32), ..plain };
+    let pool_desc1 = D3D12_RESOURCE_DESC1 { Flags: pool_plain.Flags, ..desc1 };
+    let in_pool = if at != 0 { crate::poolheap::texture(at, &pool_plain) } else { None };
     // A read-only texture (no target, depth or unordered flag) is created
     // not resident and handed to the paging queue, the host queues waiting
     // for it (`crate::residency`, `LARP_ASYNC_RESIDENT`): its creation then
@@ -2345,7 +2367,7 @@ fn host_texture(
         let formats: Vec<windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT> =
             casts.iter().map(|&f| windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT(f as i32)).collect();
         let mut texture: Option<ID3D12Resource> = None;
-        if let Some(place) = &in_pool {
+        if let Some(crate::poolheap::TexturePlace { at: place, .. }) = &in_pool {
             let offset = match place {
                 crate::poolheap::Where::Placed(_, offset) => *offset,
                 crate::poolheap::Where::Tiled(..) => 0,
@@ -2359,7 +2381,7 @@ fn host_texture(
                         device.CreatePlacedResource2(
                             pool_heap,
                             *offset,
-                            &desc1,
+                            &pool_desc1,
                             D3D12_BARRIER_LAYOUT(state as i32),
                             clear_value.as_ref().map(|v| std::ptr::from_ref(v).cast()),
                             (!formats.is_empty()).then_some(formats.as_slice()),
@@ -2369,7 +2391,7 @@ fn host_texture(
                 }
                 crate::poolheap::Where::Tiled(..) => {
                     let _zone = larp_tracy::zone!("host texture: CreateReservedResource2");
-                    let reserved = crate::poolheap::reserved_desc(&plain);
+                    let reserved = crate::poolheap::reserved_desc(&pool_plain);
                     // SAFETY: as the committed creation below, a texture
                     // in 64 KiB tiles; its tiles are mapped before any list
                     // that uses it runs (`crate::poolheap::map`).
@@ -2467,7 +2489,8 @@ fn host_texture(
             }
             name(&t, !casts.is_empty());
             crate::host::note_texture(what, &t);
-            Some((t, casts.into_boxed_slice()))
+            let shares_memory = pooled.get() && in_pool.as_ref().is_some_and(|place| place.shares_memory);
+            Some(HostMade { texture: t, casts: casts.into_boxed_slice(), shares_memory })
         }
         made => {
             tracing::warn!(error = ?made.err(), desc = ?d, layout = state, "no host texture");
@@ -2838,15 +2861,9 @@ pub(crate) extern "system" fn create_at_address(
         let object = unsafe { out.read() } as usize;
         if desc.dimension == BUFFER {
             let size = desc.width.next_multiple_of(1 << 16);
-            crate::poolheap::member(
-                object,
-                address as usize,
-                (address + desc.width) as usize,
-                crate::poolheap::buffer_desc(size),
-                Box::default(),
-            );
+            crate::poolheap::buffer_member(object, address as usize, (address + desc.width) as usize, size);
         } else if let Some(title) = footprint(&desc) {
-            let d = host_desc(&desc);
+            let d = pool_desc(host_desc(&desc));
             // SAFETY: the description has the host layout (as in
             // `host_texture`).
             let plain = unsafe { std::ptr::from_ref(&d).cast::<windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_DESC>().read() };
@@ -2856,7 +2873,12 @@ pub(crate) extern "system" fn create_at_address(
             } else {
                 Vec::new()
             };
-            crate::poolheap::member(object, address as usize, (address + title.size) as usize, plain, casts.into_boxed_slice());
+            crate::poolheap::texture_member(
+                object,
+                address as usize,
+                (address + title.size) as usize,
+                crate::poolheap::MemberTexture { title_format: desc.format, desc: plain, casts: casts.into_boxed_slice() },
+            );
         }
     }
     // The title's own texture objects at addresses (not those `texture_at`
@@ -3127,7 +3149,7 @@ pub(crate) fn placed_host_texture(desc: &[u32; 14]) -> Option<(windows::Win32::G
     // SAFETY: 56 bytes in the description's layout.
     let d = unsafe { desc.as_ptr().cast::<ResourceDesc>().read_unaligned() };
     let mut bytes = 0;
-    host_texture(&d, COPY_DEST, std::ptr::null(), None, 0, Some(&mut bytes)).map(|(t, _)| (t, bytes))
+    host_texture(&d, COPY_DEST, std::ptr::null(), None, 0, Some(&mut bytes)).map(|made| (made.texture, bytes))
 }
 
 /// Textures the title placed in its own memory and views without a

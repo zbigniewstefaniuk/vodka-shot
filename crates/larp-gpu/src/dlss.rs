@@ -140,6 +140,10 @@ fn asked_upscaler() -> u32 {
 /// Missing hooks, a partial patch or an unknown build leave this unset.
 static BUDGETED_OUTPUT: OnceLock<(u32, u32)> = OnceLock::new();
 
+pub(crate) fn settled_output() -> Option<(u32, u32)> {
+    BUDGETED_OUTPUT.get().copied()
+}
+
 /// Called once by the host's first settings apply after all budget patches succeed.
 pub fn render_pools_ready(width: u32, height: u32) {
     if BUDGETED_OUTPUT.set((width, height)).is_ok()

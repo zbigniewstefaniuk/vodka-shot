@@ -91,6 +91,11 @@ use windows::core::Interface;
 
 use crate::host::HostList;
 
+mod pool_zeros;
+#[cfg(test)]
+mod pool_zeros_hardware_test;
+pub(crate) use pool_zeros::clearable;
+
 // D3D12_BARRIER_SYNC bits.
 pub(crate) const SYNC_NONE: u32 = 0;
 pub(crate) const SYNC_ALL: u32 = 0x1;
@@ -137,6 +142,7 @@ const LAYOUT_RESOLVE_SOURCE: u32 = 9;
 const LAYOUT_RESOLVE_DEST: u32 = 10;
 const LAYOUT_SHADING_RATE_SOURCE: u32 = 11;
 const LAYOUT_DIRECT_GENERIC_READ: u32 = 19;
+const LAYOUT_DIRECT_UNORDERED_ACCESS: u32 = 20;
 const LAYOUT_DISPLAYED: u32 = 31;
 
 /// The sync bits the title's sync mapping gives (`gctx_state_code_to_barrier_sync`
@@ -764,6 +770,7 @@ pub(crate) struct Read {
     /// Texture entries whose texture has no host texture (the host refused
     /// it): not passed.
     refused: u32,
+    zeroed: Vec<pool_zeros::Zeroed>,
     /// Diagnostics: resource and index in `textures` for whole-texture
     /// barriers, in recording order, and resources named by a range.
     #[cfg(feature = "diagnostics")]
@@ -790,6 +797,7 @@ pub(crate) fn read(count: u32, groups: *const u8, read: &mut Read) {
     read.says.clear();
     read.twins.clear();
     read.twin_waits.clear();
+    read.zeroed.clear();
     read.refused = 0;
     #[cfg(feature = "diagnostics")]
     {
@@ -870,6 +878,10 @@ pub(crate) fn read(count: u32, groups: *const u8, read: &mut Read) {
 const BARRIER_FLAG_DISCARD: u32 = 1;
 
 impl Texture {
+    fn resource(&self) -> Option<&ID3D12Resource> {
+        unsafe { ID3D12Resource::from_raw_borrowed(&self.resource) }
+    }
+
     fn discards_contents(&self) -> bool {
         self.flags & BARRIER_FLAG_DISCARD != 0 || self.layout.contains(&LAYOUT_UNDEFINED)
     }
@@ -1150,6 +1162,9 @@ impl Read {
         }
         let depth_unordered = crate::resource::depth_and_unordered(resource);
         let resource = copy.texture.as_raw();
+        let zeroing = (r.layout[0] == LAYOUT_UNDEFINED && copy.shares_memory())
+            .then(|| unsafe { copy.texture.GetDesc() })
+            .and_then(|desc| pool_zeros::zeroing(r.layout, r.flags, &desc));
         let at = match self.copies.iter().position(|c| std::sync::Arc::ptr_eq(c, &copy)) {
             Some(at) => at,
             None => {
@@ -1172,7 +1187,15 @@ impl Read {
                 self.twins.push((into_twin, at, twin, r.sub));
             }
         }
+        if let Some(zeroing) = zeroing {
+            self.zeroed.push(pool_zeros::Zeroed { entry: self.textures.len(), zeroing });
+        }
         self.push_texture(at, resource, r, depth_unordered);
+        if zeroing.is_some()
+            && let Some((_, written)) = self.says.last_mut()
+        {
+            *written = true;
+        }
     }
 
     fn push_texture(&mut self, at: usize, resource: *mut core::ffi::c_void, r: &TextureRecord, depth_unordered: bool) {
@@ -1203,6 +1226,7 @@ impl Read {
         self.host_access();
         dedup_globals(&mut self.kept);
         if compute {
+            self.zeroed.clear();
             for global in &mut self.kept {
                 *global = sanitize_compute_global(global);
             }
@@ -1989,13 +2013,19 @@ pub(crate) fn title_groups(list: &HostList, count: u32, groups: *const u8) -> bo
         if !(read.kept.is_empty() && read.textures.is_empty()) {
             #[cfg(feature = "diagnostics")]
             crate::passes::by(stats::SITE_TITLE);
-            if read.twins.is_empty() {
+            let zeroes = !read.zeroed.is_empty();
+            if zeroes {
+                list.note_gpu_work();
+            } else if read.twins.is_empty() {
                 list.note_barriers(&read.kept, &read.textures);
             } else {
                 list.note_gpu_barrier_work();
             }
             list.bump_indirect_epoch();
-            if read.twins.is_empty() && coalesce_list_barriers() {
+            if zeroes {
+                record(&list.list7, &read.kept, &read.textures);
+                pool_zeros::record_zeros(list, &read.textures, &read.zeroed);
+            } else if read.twins.is_empty() && coalesce_list_barriers() {
                 list.queue_barriers(&read.kept, &read.textures);
             } else {
                 record(&list.list7, &read.kept, &read.textures);
