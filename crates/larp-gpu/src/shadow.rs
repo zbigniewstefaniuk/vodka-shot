@@ -4899,8 +4899,15 @@ pub(crate) fn try_find_with_span(
 ) -> Result<Option<(Arc<Shadow>, u64, u64, u64)>, UploadUnavailable> {
     let Some(end) = address.checked_add(len.max(1)) else { return Ok(None) };
     if crate::pieces::holds(address, len) {
-        return Ok(crate::pieces::answer(address)
-            .map(|s| (s, address, address.saturating_add(1), end)));
+        return Ok(crate::pieces::answer(address).map(|shadow| {
+            let (from, bytes) = shadow.span();
+            let until = from.saturating_add(bytes);
+            if from <= address && end <= until {
+                (shadow, from, until, until)
+            } else {
+                (shadow, address, address.saturating_add(1), end)
+            }
+        }));
     }
     #[cfg(feature = "diagnostics")]
     if crate::pager::in_arena(address as usize, 1) {
