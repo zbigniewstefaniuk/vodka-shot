@@ -171,7 +171,10 @@ pub(crate) unsafe fn patch_insertq(base: usize, info: &larp_pe::ImageInfo) -> an
     };
     let found = sites.len();
     sites.retain(|site| unsafe { is_instruction(base, &layout, site.at) });
-    let block = crate::tls::near_block(base, info.size_of_image as usize, sites.len().max(1) * THUNK_BYTES)?;
+    if sites.is_empty() {
+        anyhow::bail!("none of {found} places begins an instruction");
+    }
+    let block = crate::tls::near_block(base, info.size_of_image as usize, sites.len() * THUNK_BYTES)?;
     unsafe { rewrite(&sites, block) }?;
     tracing::info!(patched = sites.len(), found, "insertq: done by native code");
     Ok(())
