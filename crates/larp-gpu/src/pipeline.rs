@@ -1407,21 +1407,24 @@ impl MemoryLimit {
 
 /// Report the constraint from the same Windows sample used for admission.
 pub fn compile_budget(max: usize) -> (usize, Option<MemoryLimit>) {
-    budget_for(max, make::avail_memory_headroom())
+    budget_for(max, make::avail_memory_headroom(), make::bulk_thresholds())
 }
 
-fn budget_for(max: usize, sample: Option<(u64, u64)>) -> (usize, Option<MemoryLimit>) {
-    let slots = make::effective_compile_slots(max, sample.map(|(c, p)| c.min(p)));
+fn budget_for(
+    max: usize, sample: Option<(u64, u64)>, thresholds: make::BulkThresholds,
+) -> (usize, Option<MemoryLimit>) {
+    let slots = make::effective_compile_slots(max, sample.map(|(c, p)| c.min(p)), thresholds);
     (slots, sample.filter(|_| slots < max).map(MemoryLimit::tighter))
 }
 
 #[test]
 fn offline_limit_only_reports_reduced_parallelism() {
+    let budget = |max, sample| budget_for(max, sample, make::BULK_DEFAULT);
     let low = Some((1917 << 20, 6527 << 20));
-    assert_eq!(budget_for(8, low), (2, Some(MemoryLimit::Commit)));
-    assert_eq!(budget_for(8, Some((8192 << 20, 800 << 20))), (1, Some(MemoryLimit::Ram)));
-    assert_eq!(budget_for(2, low), (2, None));
-    assert_eq!(budget_for(8, None), (8, None));
+    assert_eq!(budget(8, low), (2, Some(MemoryLimit::Commit)));
+    assert_eq!(budget(8, Some((8192 << 20, 800 << 20))), (1, Some(MemoryLimit::Ram)));
+    assert_eq!(budget(2, low), (2, None));
+    assert_eq!(budget(8, None), (8, None));
 }
 
 /// Graphics shader hashes worth a host pipeline check in balanced offline

@@ -3101,13 +3101,13 @@ enum BulkLimit {
 /// compiles, below `low` two, and a throttled queue returns to full only at
 /// `resume`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct BulkThresholds {
+pub(super) struct BulkThresholds {
     critical: u64,
     low: u64,
     resume: u64,
 }
 
-const BULK_DEFAULT: BulkThresholds = BulkThresholds {
+pub(super) const BULK_DEFAULT: BulkThresholds = BulkThresholds {
     critical: CRITICAL_BYTES,
     low: COMMIT_LOW_BYTES,
     resume: RESUME_BYTES,
@@ -3131,7 +3131,7 @@ fn bulk_thresholds_for(ram_gib: Option<u64>) -> BulkThresholds {
     }
 }
 
-fn bulk_thresholds() -> BulkThresholds {
+pub(super) fn bulk_thresholds() -> BulkThresholds {
     static T: OnceLock<BulkThresholds> = OnceLock::new();
     *T.get_or_init(|| bulk_thresholds_for(total_ram_gib()))
 }
@@ -3157,12 +3157,8 @@ impl BulkLimit {
 
 /// The offline pool polls before each admission. Use the same entry thresholds
 /// as the live queue, without carrying hysteresis between independent runs.
-pub(crate) fn effective_compile_slots(max_threads: usize, headroom: Option<u64>) -> usize {
-    effective_compile_slots_with(max_threads, headroom, bulk_thresholds())
-}
-
-fn effective_compile_slots_with(max_threads: usize, headroom: Option<u64>, t: BulkThresholds) -> usize {
-    BulkLimit::Full.update(headroom, t).slots(max_threads)
+pub(super) fn effective_compile_slots(max_threads: usize, headroom: Option<u64>, thresholds: BulkThresholds) -> usize {
+    BulkLimit::Full.update(headroom, thresholds).slots(max_threads)
 }
 
 /// Whether bulk startup/loading pipeline compilation is active (menu hold or
@@ -3900,22 +3896,22 @@ mod tests {
     #[test]
     fn offline_compile_slots_follow_the_bulk_throttle() {
         // Not known, or at the throttle's line and over: every thread.
-        assert_eq!(effective_compile_slots_with(24, None, BULK_DEFAULT), 24);
-        assert_eq!(effective_compile_slots_with(24, Some(64 * GIB), BULK_DEFAULT), 24);
-        assert_eq!(effective_compile_slots_with(24, Some(COMMIT_LOW_BYTES), BULK_DEFAULT), 24);
+        assert_eq!(effective_compile_slots(24, None, BULK_DEFAULT), 24);
+        assert_eq!(effective_compile_slots(24, Some(64 * GIB), BULK_DEFAULT), 24);
+        assert_eq!(effective_compile_slots(24, Some(COMMIT_LOW_BYTES), BULK_DEFAULT), 24);
         // Under it: as many as a throttled run keeps compiling.
-        assert_eq!(effective_compile_slots_with(24, Some(COMMIT_LOW_BYTES - 1), BULK_DEFAULT), THROTTLED_WORKERS);
-        assert_eq!(effective_compile_slots_with(24, Some(CRITICAL_BYTES), BULK_DEFAULT), THROTTLED_WORKERS);
-        assert_eq!(effective_compile_slots_with(24, Some(CRITICAL_BYTES - 1), BULK_DEFAULT), 1);
-        assert_eq!(effective_compile_slots_with(24, Some(0), BULK_DEFAULT), 1);
+        assert_eq!(effective_compile_slots(24, Some(COMMIT_LOW_BYTES - 1), BULK_DEFAULT), THROTTLED_WORKERS);
+        assert_eq!(effective_compile_slots(24, Some(CRITICAL_BYTES), BULK_DEFAULT), THROTTLED_WORKERS);
+        assert_eq!(effective_compile_slots(24, Some(CRITICAL_BYTES - 1), BULK_DEFAULT), 1);
+        assert_eq!(effective_compile_slots(24, Some(0), BULK_DEFAULT), 1);
         // 16 GiB hosts keep every worker at 1 GiB and two below it.
-        assert_eq!(effective_compile_slots_with(24, Some(BULK_16G.low), BULK_16G), 24);
-        assert_eq!(effective_compile_slots_with(24, Some(BULK_16G.low - 1), BULK_16G), THROTTLED_WORKERS);
-        assert_eq!(effective_compile_slots_with(24, Some(BULK_16G.critical - 1), BULK_16G), 1);
+        assert_eq!(effective_compile_slots(24, Some(BULK_16G.low), BULK_16G), 24);
+        assert_eq!(effective_compile_slots(24, Some(BULK_16G.low - 1), BULK_16G), THROTTLED_WORKERS);
+        assert_eq!(effective_compile_slots(24, Some(BULK_16G.critical - 1), BULK_16G), 1);
         // Never more than asked, never none.
-        assert_eq!(effective_compile_slots_with(1, Some(0), BULK_DEFAULT), 1);
-        assert_eq!(effective_compile_slots_with(0, None, BULK_DEFAULT), 1);
-        assert_eq!(effective_compile_slots_with(0, Some(0), BULK_DEFAULT), 1);
+        assert_eq!(effective_compile_slots(1, Some(0), BULK_DEFAULT), 1);
+        assert_eq!(effective_compile_slots(0, None, BULK_DEFAULT), 1);
+        assert_eq!(effective_compile_slots(0, Some(0), BULK_DEFAULT), 1);
     }
 
     fn test_shader(stage: &'static str, hash: &str) -> Arc<Shader> {
