@@ -99,6 +99,7 @@ mod trace;
 mod trial;
 use trace::RecordingTrace;
 use trial::Way;
+pub(super) use trial::read_landed;
 
 /// `LARP_DEFER_LISTS=auto` ([`adapt`]).
 static AUTO: OnceLock<bool> = OnceLock::new();
@@ -106,6 +107,28 @@ static BACKLOG: AtomicUsize = AtomicUsize::new(Way::NO_BACKLOG);
 static TRANSLATORS: AtomicUsize = AtomicUsize::new(MOST_THREADS);
 static ADAPT: Mutex<Option<adapt::Adapt>> = Mutex::new(None);
 static TRIAL: Mutex<Option<trial::Trial>> = Mutex::new(None);
+
+const BACKLOG_SWITCH: &str = "LARP_THIN_BACKLOG";
+const BACKLOG_OFF: &str = "off";
+const SIX_PROCESSORS: usize = 6;
+const BACKLOG_OF_SIX_PROCESSORS: usize = 2;
+
+fn backlog(asked: Option<&str>, processors: usize) -> usize {
+    let usual = if processors == SIX_PROCESSORS { BACKLOG_OF_SIX_PROCESSORS } else { Way::NO_BACKLOG };
+    match asked.map(str::trim) {
+        Some(BACKLOG_OFF) => Way::NO_BACKLOG,
+        Some(lists) => lists.parse().unwrap_or(usual),
+        None => usual,
+    }
+}
+
+fn usual_way() -> Way {
+    static USUAL: OnceLock<Way> = OnceLock::new();
+    *USUAL.get_or_init(|| Way {
+        backlog: backlog(std::env::var(BACKLOG_SWITCH).ok().as_deref(), logical_processors()),
+        ..Way::deferring(threads())
+    })
+}
 
 fn recorder_translates(waiting: usize) -> bool {
     waiting >= BACKLOG.load(Relaxed) && !REWRITING.get()
@@ -144,6 +167,8 @@ fn trial_frame(ways: &[Way], now: std::time::Instant) {
         now,
         drawn: crate::draw::drawn(),
         processor_ms: trial::processor_ms(),
+        waited_ms: trial::waited_ms(),
+        reads: trial::Reads::landed(),
         cap_ms: crate::frame::interval_ms(),
     });
     if trial.way() != before {
@@ -157,7 +182,12 @@ fn trial_frame(ways: &[Way], now: std::time::Instant) {
             faster_in = standing.faster_in,
             frame_ratio = format_args!("{:.3}", standing.frame_ratio),
             processor_ratio = format_args!("{:.3}", standing.processor_ratio),
+            cores = format_args!("{:.2}", standing.cores),
             uneven_ratio = format_args!("{:.3}", standing.uneven_ratio),
+            thin_wait_ms = format_args!("{:.1}", standing.waited_ms),
+            first_thin_wait_ms = format_args!("{:.1}", standing.first_waited_ms),
+            read_ratio = format_args!("{:.3}", standing.read_ratio),
+            read_ms = format_args!("{:.1}", standing.read_ms),
             "trial (LARP_TRIAL): medians over the rounds, below 1 is better than the first way"
         );
     }
@@ -183,7 +213,7 @@ pub(crate) fn frame(now: std::time::Instant) {
         adapt::Adapt::new(now)
     });
     let verdict = adapt.frame(now, crate::draw::drawn());
-    BACKLOG.store(if adapt.defer() { Way::NO_BACKLOG } else { 0 }, Relaxed);
+    BACKLOG.store(if adapt.defer() { usual_way().backlog } else { 0 }, Relaxed);
     if let Some(v) = verdict {
         tracing::info!(
             ours = v.defer,
@@ -1369,6 +1399,10 @@ fn fast_cores_enabled() -> bool {
     })
 }
 
+fn logical_processors() -> usize {
+    std::thread::available_parallelism().map_or(8, |n| n.get())
+}
+
 fn threads() -> usize {
     if let Ok(raw) = std::env::var("LARP_THIN_THREADS")
         && let Ok(n) = raw.trim().parse::<usize>()
@@ -1381,7 +1415,7 @@ fn threads() -> usize {
     let cpus = if fast_cores_enabled() {
         crate::host::effective_frame_threads()
     } else {
-        std::thread::available_parallelism().map_or(8, |n| n.get())
+        logical_processors()
     };
     // Empirical 6C/12T A/B benchmark (Ryzen 6C/12T city pure-CPU): 6 translators
     // hit 43.00 median FPS (23.30 ms, cpu_med 6.00 ms) vs 40.80 FPS with 10
@@ -1402,7 +1436,8 @@ pub(super) fn priority() -> i32 {
 
 fn start() {
     let n = spawned();
-    take_way(trial_ways().first().copied().unwrap_or(Way::deferring(n)));
+    let way = trial_ways().first().copied().unwrap_or_else(usual_way);
+    take_way(way);
     let prio_mode = priority_mode();
     let fast_cores = fast_cores_enabled();
     let by_size = largest_first();
@@ -1474,6 +1509,7 @@ fn start() {
     }
     tracing::info!(
         threads = n,
+        way = %way,
         early_priority = early_priority(),
         largest_first = by_size,
         priority = prio_mode.label(),
@@ -1738,6 +1774,7 @@ pub(crate) fn submitted(lists: &[This]) -> Vec<This> {
     out.truncate(written);
     let total_us = thin_t0.elapsed().as_micros() as u64;
     crate::host::note_hitch_us(crate::host::HITCH_THIN_WAIT, total_us);
+    trial::submission_waited(total_us);
     if threshold != 0 && total_us >= threshold {
         tracing::info!(
             total_us, closed_us, inline_us, sleep_us, inline_lists, waits, incomplete,
@@ -2761,6 +2798,18 @@ const MINE: [(usize, *const ()); 56] = [
 #[cfg(test)]
 mod scheduler_tests {
     use super::*;
+
+    #[test]
+    fn only_six_processors_bound_the_backlog_unasked() {
+        assert_eq!(backlog(None, SIX_PROCESSORS), BACKLOG_OF_SIX_PROCESSORS);
+        for processors in [4, 8, 12, 16] {
+            assert_eq!(backlog(None, processors), Way::NO_BACKLOG);
+            assert_eq!(backlog(Some("4"), processors), 4);
+        }
+        assert_eq!(backlog(Some(" 0 "), SIX_PROCESSORS), 0);
+        assert_eq!(backlog(Some(BACKLOG_OFF), SIX_PROCESSORS), Way::NO_BACKLOG);
+        assert_eq!(backlog(Some("many"), SIX_PROCESSORS), BACKLOG_OF_SIX_PROCESSORS);
+    }
 
     #[test]
     fn normal_unthrottled_changes_only_priority() {

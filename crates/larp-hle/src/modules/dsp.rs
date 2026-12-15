@@ -354,6 +354,22 @@ pub mod conv {
         }
     }
 
+    #[derive(Clone, Copy)]
+    struct Partition<'a> {
+        re: &'a [f32; BLOCK],
+        im: &'a [f32; BLOCK],
+    }
+
+    #[inline(never)]
+    fn add_products(sum_re: &mut [f32; BLOCK], sum_im: &mut [f32; BLOCK], signal: Partition<'_>, response: Partition<'_>) {
+        for bin in 0..BLOCK {
+            let (signal_re, signal_im) = (signal.re[bin], signal.im[bin]);
+            let (response_re, response_im) = (response.re[bin], response.im[bin]);
+            sum_re[bin] += signal_re * response_re - signal_im * response_im;
+            sum_im[bin] += signal_re * response_im + signal_im * response_re;
+        }
+    }
+
     pub struct Convolver {
         ir_re: Vec<f32>,
         ir_im: Vec<f32>,
@@ -418,28 +434,25 @@ pub mod conv {
             let (ir_re_first, ir_re_second) = self.ir_re.split_at(split);
             let (ir_im_first, ir_im_second) = self.ir_im.split_at(split);
 
-            let acc_re = &mut self.fft_re[..BLOCK];
-            let acc_im = &mut self.fft_im[..BLOCK];
-            acc_re.fill(0.0);
-            acc_im.fill(0.0);
+            let mut sum_re = [0.0; BLOCK];
+            let mut sum_im = [0.0; BLOCK];
             for (rr, ri, ir, ii) in [
                 (ring_re_first, ring_im_first, ir_re_first, ir_im_first),
                 (ring_re_second, ring_im_second, ir_re_second, ir_im_second),
             ] {
-                for (((xr, xi), ir_p), ii_p) in rr
-                    .chunks_exact(BLOCK)
-                    .rev()
-                    .zip(ri.chunks_exact(BLOCK).rev())
-                    .zip(ir.chunks_exact(BLOCK))
-                    .zip(ii.chunks_exact(BLOCK))
-                {
-                    for b in 0..BLOCK {
-                        let (xr, xi, ir_v, ii_v) = (xr[b], xi[b], ir_p[b], ii_p[b]);
-                        acc_re[b] += xr * ir_v - xi * ii_v;
-                        acc_im[b] += xr * ii_v + xi * ir_v;
-                    }
+                let signals = rr.as_chunks().0.iter().zip(ri.as_chunks().0).rev();
+                let responses = ir.as_chunks().0.iter().zip(ii.as_chunks().0);
+                for ((signal_re, signal_im), (response_re, response_im)) in signals.zip(responses) {
+                    add_products(
+                        &mut sum_re,
+                        &mut sum_im,
+                        Partition { re: signal_re, im: signal_im },
+                        Partition { re: response_re, im: response_im },
+                    );
                 }
             }
+            self.fft_re[..BLOCK].copy_from_slice(&sum_re);
+            self.fft_im[..BLOCK].copy_from_slice(&sum_im);
 
             self.ring_head = if head + 1 == self.num_partitions {
                 0
@@ -467,6 +480,25 @@ pub mod conv {
                 *dst = re * IFFT_SCALE * gain;
             }
         }
+    }
+
+    #[cfg(test)]
+    #[test]
+    #[ignore = "a timing of an idle PC, said and not asserted"]
+    fn benchmark_convolution_of_a_long_response() {
+        const PARTITIONS: usize = 94;
+        const BLOCKS: usize = 400;
+        let response: Vec<f32> = (0..N * PARTITIONS).map(|i| (i as f32 * 0.37).sin()).collect();
+        let mut convolver = Convolver::new(&response).unwrap();
+        let input: [f32; BLOCK] = std::array::from_fn(|i| (i as f32 * 0.11).cos());
+        let mut output = [0.0; BLOCK];
+        let mut sum = 0u64;
+        let began = std::time::Instant::now();
+        for _ in 0..BLOCKS {
+            convolver.process(&input, [0.5, 1.0], &mut output);
+            sum = output.iter().fold(sum, |sum, sample| sum.rotate_left(5) ^ u64::from(sample.to_bits()));
+        }
+        println!("a block of {PARTITIONS} partitions: {:.1} us, samples {sum:016x}", began.elapsed().as_secs_f64() * 1e6 / BLOCKS as f64);
     }
 
     #[cfg(test)]

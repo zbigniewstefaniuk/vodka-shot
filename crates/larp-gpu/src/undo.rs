@@ -4,12 +4,21 @@ use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 pub(crate) enum Change {
     PieceQueue,
     ReadEpochs,
+    StoragePriority,
+    ReflexSleep,
+    HeapPass,
 }
 
 static UNDONE: AtomicU32 = AtomicU32::new(Undone::NONE.0);
 
 impl Change {
-    const NAMED: [(Self, &str); 2] = [(Self::PieceQueue, "queue"), (Self::ReadEpochs, "epochs")];
+    const NAMED: [(Self, &str); 5] = [
+        (Self::PieceQueue, "queue"),
+        (Self::ReadEpochs, "epochs"),
+        (Self::StoragePriority, "storage"),
+        (Self::ReflexSleep, "reflex"),
+        (Self::HeapPass, "pass"),
+    ];
 
     const fn bit(self) -> u32 {
         1 << self as u32

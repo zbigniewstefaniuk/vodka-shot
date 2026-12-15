@@ -526,6 +526,7 @@ struct Job {
     into: Option<Destination>,
     staging: u64,
     queued: Stamp,
+    submitted: Instant,
     boost: bool,
 }
 
@@ -771,17 +772,18 @@ fn work(scheduler: &'static Scheduler, burst: bool, leading: bool) {
             asked.is_none(),
         )
     });
-    let base = if burst {
-        THREAD_PRIORITY_BELOW_NORMAL
-    } else {
-        primary
+    let usual = || match burst {
+        true => THREAD_PRIORITY_BELOW_NORMAL,
+        false if larp_gpu::list::storage_priority_undone() => THREAD_PRIORITY_NORMAL,
+        false => primary,
     };
     let adaptive = auto && (burst || leading);
     let allow_above_normal = crate::modules::placement::effective_frame_threads() > 16;
-    let mut current = base;
-    let _ = set_worker_priority(base, burst);
+    let mut current = usual();
+    let _ = set_worker_priority(current, burst);
     let mut lanes = scheduler.lock();
     loop {
+        let base = usual();
         let mut job = match lanes.start_for(burst, &scheduler.work) {
             Some(job) => job,
             None => {
@@ -839,6 +841,7 @@ fn work(scheduler: &'static Scheduler, burst: bool, leading: bool) {
         job.request.release_file();
         lanes = scheduler.lock();
         lanes.finish(&job, result.map(drop));
+        larp_gpu::list::read_landed(job.submitted.elapsed());
         scheduler.wake_staging(&mut lanes);
         if lanes.finished_waiters > 0 {
             scheduler.finished.notify_all();
@@ -969,6 +972,7 @@ impl Lanes {
             into,
             staging,
             queued: submitted.stamp,
+            submitted: submitted.at,
             boost: burst || waiting >= 8 || submitted.at.elapsed() >= Duration::from_millis(4),
         })
     }

@@ -992,6 +992,7 @@ extern "system" fn close(this: This) -> HRESULT {
     if !this.is_null() {
         // SAFETY: the title passes one of our lists; closed on its recording thread.
         let list = unsafe { recording(this) };
+        list.state.heap_pass_ended();
         if let Some(host) = list.host.as_ref() {
             list.state.flush_kept(host);
             host.close_title();
@@ -3170,6 +3171,14 @@ mod thin;
 /// Configured Windows priority of the list translators, without starting them.
 pub fn translator_priority() -> i32 {
     thin::priority()
+}
+
+pub fn storage_priority_undone() -> bool {
+    crate::undo::Change::StoragePriority.undone()
+}
+
+pub fn read_landed(after: std::time::Duration) {
+    thin::read_landed(after);
 }
 
 /// Whether list calls are written down and translated by threads of ours

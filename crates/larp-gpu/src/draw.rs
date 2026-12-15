@@ -29,6 +29,7 @@ use crate::shadow::UploadUnavailable;
 use crate::tablefill::Described;
 use crate::undo::Change;
 
+mod heappass;
 mod water;
 
 /// A missing copy may have a defined fallback. A refused upload must
@@ -627,6 +628,7 @@ pub(crate) struct State {
     /// address) that [`State::heap_buffers`] and [`State::view_shifts`] last
     /// asked the list about: a bind of the same takes no lock of the list's.
     heap_tables: [(u64, u64); 2],
+    heap_pass_elsewhere: Option<u64>,
     /// The dynamic slots the list holds: title heap, first, count; given
     /// back when the list has run, is reset or released.
     dynamic: Vec<(usize, u32, u32)>,
@@ -3314,6 +3316,8 @@ struct Span<T = crate::shadow::Shadow> {
 static HEAP_PICKS: std::sync::Mutex<Option<std::collections::HashMap<usize, Picks>>> =
     std::sync::Mutex::new(None);
 
+static HEAP_PASSES: heappass::HeapPasses = heappass::HeapPasses::new();
+
 /// Drops the per-heap buffer-view cache when a title descriptor heap's
 /// `HostHeap` is destroyed (`crate::descriptor::Heap::drop`).
 pub(crate) fn forget_heap(host: &crate::descriptor::host::HostHeap) {
@@ -4091,6 +4095,7 @@ impl State {
             sent: _,
             host_heaps,
             heap_tables,
+            heap_pass_elsewhere,
             dynamic,
             held,
             live,
@@ -4184,6 +4189,7 @@ impl State {
         *host_roots = [0; 2];
         *host_heaps = [0; 2];
         *heap_tables = [(0, 0); 2];
+        *heap_pass_elsewhere = None;
         dynamic.reuse();
         held.reuse();
         live.end();
@@ -4241,6 +4247,12 @@ impl State {
         *bundle_slots = SingleSlots::default();
         bundle_scratch.clear();
         promoted_stage_cache.invalidate();
+    }
+
+    pub(crate) fn heap_pass_ended(&mut self) {
+        if let Some(stamp) = self.heap_pass_elsewhere.take() {
+            HEAP_PASSES.wait_for(stamp);
+        }
     }
 
     /// Flushes buffered COM holds into `list`'s deferred holds under one lock
@@ -6175,31 +6187,19 @@ impl State {
         // shortcut: what the title writes into such buffers between lists
         // of one frame is seen a frame late.
         // Publish the frame stamp only after all descriptor updates and refresh
-        // requests are recorded so concurrent list recorders on the same frame
-        // never skip the pass before refreshes are queued (larp #5504).
-        struct HeapPass<'a> {
-            completed: &'a AtomicU64,
-            stamp: u64,
-            _lock: std::sync::MutexGuard<'a, ()>,
-        }
-        impl<'a> HeapPass<'a> {
-            fn begin(completed: &'a AtomicU64, lock: &'a std::sync::Mutex<()>, frame: u64) -> Option<Self> {
-                let stamp = frame.saturating_add(1);
-                if completed.load(Ordering::Acquire) >= stamp {
-                    return None;
+        // requests are recorded. A list of the same frame goes on recording
+        // meanwhile and waits for them before it closes ([`State::heap_pass_ended`]),
+        // so none is submitted before refreshes are queued (larp #5504).
+        let pass = match HEAP_PASSES.turn(crate::frame::current()) {
+            heappass::Turn::Ours(pass) => pass,
+            heappass::Turn::Completed => return Some(gpu),
+            heappass::Turn::Elsewhere(stamp) => {
+                self.heap_pass_elsewhere = Some(stamp);
+                if Change::HeapPass.undone() {
+                    self.heap_pass_ended();
                 }
-                let guard = lock.lock().unwrap_or_else(|e| e.into_inner());
-                (completed.load(Ordering::Relaxed) < stamp).then_some(Self { completed, stamp, _lock: guard })
+                return Some(gpu);
             }
-            fn finish(self) {
-                self.completed.store(self.stamp, Ordering::Release);
-            }
-        }
-        static FRAME: AtomicU64 = AtomicU64::new(0);
-        static WHOLE_PASS: std::sync::Mutex<()> = std::sync::Mutex::new(());
-        let frame = crate::frame::current();
-        let Some(pass) = HeapPass::begin(&FRAME, &WHOLE_PASS, frame) else {
-            return Some(gpu);
         };
         let started = std::time::Instant::now();
         // Diagnostics: the pass is a phase of its own (`crate::vmcalls`).
