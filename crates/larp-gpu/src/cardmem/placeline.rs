@@ -8,7 +8,6 @@ use crate::askwhy::Who;
 use crate::shadow::Shadow;
 
 const PER_FRAME: u64 = 64 << 20;
-const DEMOTE_EVERY_FRAMES: u64 = 30;
 const COLD_OVER_TARGET: (u64, u64) = (5_000, 60);
 const COLD_OVER_BUDGET: (u64, u64) = (2_000, 30);
 pub(super) static DEMOTED_BYTES: AtomicU64 = AtomicU64::new(0);
@@ -80,6 +79,16 @@ pub(crate) fn note(copy: &Arc<Shadow>) {
     }
 }
 
+pub(crate) fn demote() {
+    if !enabled() {
+        return;
+    }
+    if let Some(f) = super::figures().filter(|f| f.used > f.target()) {
+        let (idle_ms, idle_frames) = if f.over_budget() { COLD_OVER_BUDGET } else { COLD_OVER_TARGET };
+        DEMOTED_BYTES.fetch_add(crate::shadow::demote_cold(PER_FRAME, idle_ms, idle_frames), Relaxed);
+    }
+}
+
 /// Called under the submission lock before planning any new flight.
 pub(crate) fn mover() {
     if !enabled() {
@@ -88,14 +97,6 @@ pub(crate) fn mover() {
     static LAST: AtomicU64 = AtomicU64::new(u64::MAX);
     let frame = crate::frame::current();
     if LAST.swap(frame, Relaxed) == frame {
-        return;
-    }
-
-    if let Some(f) = super::figures().filter(|f| f.used > f.target()) {
-        if frame.is_multiple_of(DEMOTE_EVERY_FRAMES) {
-            let (idle_ms, idle_frames) = if f.over_budget() { COLD_OVER_BUDGET } else { COLD_OVER_TARGET };
-            DEMOTED_BYTES.fetch_add(crate::shadow::demote_cold(PER_FRAME, idle_ms, idle_frames), Relaxed);
-        }
         return;
     }
 
