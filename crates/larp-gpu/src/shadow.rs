@@ -2047,19 +2047,42 @@ pub(crate) fn window_use() -> [u64; 7] {
 ///
 /// The next read of that memory makes a new copy and copies the window
 /// again. Called before a submission starts, by the thread that submits.
+fn effective_idle_ms(ram_ms: u64, on_card: bool, vram_over_target: bool, vram_over_budget: bool) -> u64 {
+    if on_card {
+        if vram_over_budget {
+            return ram_ms.min(1_000);
+        }
+        if vram_over_target {
+            return ram_ms.min(2_000);
+        }
+    }
+    ram_ms
+}
+
 pub(crate) fn let_go_idle() {
     const IDLE_FRAMES: u64 = 4;
+    let (over_target, over_budget) =
+        crate::cardmem::figures().map_or((false, false), |f| (f.used > f.target(), f.used > f.budget));
     let_go_idle_with(
         &LOOSE,
         &CARDED,
         crate::host::sample_shadow_ram,
         |s, idle_ms| {
             // A window of memory the GPU owns holds its bytes alone: kept.
-            !s.owned && crate::host::long_ago(s.used.load(Ordering::Relaxed), idle_ms, IDLE_FRAMES)
+            !s.owned
+                && crate::host::long_ago(
+                    s.used.load(Ordering::Relaxed),
+                    effective_idle_ms(idle_ms, s.card.is_some() || s.mapped, over_target, over_budget),
+                    IDLE_FRAMES,
+                )
         },
         |s, idle_ms| {
             !s.owned
-                && crate::host::long_ago(s.used.load(Ordering::Relaxed), idle_ms, IDLE_FRAMES)
+                && crate::host::long_ago(
+                    s.used.load(Ordering::Relaxed),
+                    effective_idle_ms(idle_ms, s.card.is_some() || s.mapped, over_target, over_budget),
+                    IDLE_FRAMES,
+                )
                 && crate::host::references(&s.buffer) == 1
                 // An off-grid descriptor can keep just an alias alive.
                 && s.lines.as_ref().is_none_or(|lines| {
@@ -5692,15 +5715,26 @@ fn host_ram_floor_preserves_promotion_rollback_and_card_budget_fallback() {
     assert_eq!(spilled, Some((42, None)));
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PlaceMode {
+    Any,
+    CardOnly,
+    SharedOnly,
+}
+
+fn mirrored(start: u64, len: u64, card_only: bool) -> Option<Shadow> {
+    mirrored_with(start, len, if card_only { PlaceMode::CardOnly } else { PlaceMode::Any })
+}
+
 /// A mirrored copy of the title buffer `[start, start + len)`: a buffer in
 /// the PC's memory of its size on 64 KiB (views ending in the buffer's last
 /// 256 bytes fit; shaders write some buffers, so not upload memory), and,
 /// for a big one with `cards`, a buffer in the card's memory that shaders
 /// see, the one in the PC's memory then the CPU's side ([`card_for`]).
-fn mirrored(start: u64, len: u64, card_only: bool) -> Option<Shadow> {
+fn mirrored_with(start: u64, len: u64, mode: PlaceMode) -> Option<Shadow> {
     let size = len.next_multiple_of(1 << 16);
     let host = host()?;
-    let mut spilled = false;
+    let mut spilled = mode == PlaceMode::SharedOnly;
     let mut slab = None;
     let make_host = || {
         let placed = crate::ownedslab::shadow_buffer(size, true).and_then(|copy| {
@@ -5717,8 +5751,8 @@ fn mirrored(start: u64, len: u64, card_only: bool) -> Option<Shadow> {
         placed.or_else(|| host.shared_buffer(crate::hostmem::Pool::Copies, size))
     };
     let ((buffer, data), on_card) = mirror_buffers(
-        card_only,
-        crate::host::shadow_ram_ok(),
+        mode == PlaceMode::CardOnly,
+        mode != PlaceMode::SharedOnly && crate::host::shadow_ram_ok(),
         make_host,
         || card_for(size, &mut spilled),
         || {
@@ -6240,6 +6274,67 @@ pub(crate) fn place_move(copy: &Arc<Shadow>, bytes: u64, frame: u64) -> bool {
     true
 }
 
+pub(crate) fn demote_cold(budget_bytes: u64, idle_ms: u64, idle_frames: u64) -> u64 {
+    if budget_bytes == 0 {
+        return 0;
+    }
+    let mut candidates: Vec<(u64, Arc<Shadow>)> = {
+        let mut carded = CARDED.lock().unwrap_or_else(|e| e.into_inner());
+        let mut out = Vec::new();
+        carded.retain(|weak| {
+            let Some(s) = weak.upgrade() else { return false };
+            if !s.owned && !s.window && s.card.is_some() {
+                let used = s.used.load(Ordering::Relaxed);
+                if !s.writes_pending() && crate::host::long_ago(used, idle_ms, idle_frames) {
+                    out.push((used, s));
+                }
+            }
+            true
+        });
+        out
+    };
+    if candidates.is_empty() {
+        return 0;
+    }
+    candidates.sort_by_key(|(used, _)| *used);
+
+    let mut freed = 0u64;
+    for (_, copy) in candidates {
+        if freed >= budget_bytes {
+            break;
+        }
+        let (start, len) = copy.span();
+        let bytes = len.next_multiple_of(1 << 16);
+        if crate::host::flights_write(start as usize, (start + len) as usize) || copy.writes_pending() {
+            continue;
+        }
+        let Some(replacement) = mirrored_with(start, len, PlaceMode::SharedOnly) else {
+            continue;
+        };
+        let replacement = Arc::new(replacement);
+        let old = {
+            let mut map = buffers_mut();
+            let Some(entry) = map
+                .range_mut((start, 0)..=(start, usize::MAX))
+                .map(|(_, entry)| entry)
+                .find(|entry| entry.shadow.as_ref().is_some_and(|shadow| Arc::ptr_eq(shadow, &copy)))
+            else {
+                continue;
+            };
+            if copy.writes_pending() || !crate::host::long_ago(copy.used.load(Ordering::Relaxed), idle_ms, idle_frames) {
+                continue;
+            }
+            let old = entry.shadow.replace(replacement.clone()).expect("matched the old shadow");
+            crate::descriptor::stage::changed(start, entry.end);
+            old
+        };
+        crate::cardmem::placeline::note(&replacement);
+        crate::host::retire(old);
+        freed += bytes;
+    }
+    freed
+}
+
 /// For device-removed reports: the copy of title memory whose host range
 /// starts closest below host GPU address `va`, and where `va` is in it.
 pub(crate) fn near(va: u64) -> String {
@@ -6374,6 +6469,17 @@ mod idle_sweep_tests {
         );
         assert!(carded.lock().unwrap().is_empty());
         assert_eq!(loose.read().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn vram_pressure_tightens_idle_timeout_for_card_resident_windows() {
+        assert_eq!(effective_idle_ms(10_000, false, false, false), 10_000);
+        assert_eq!(effective_idle_ms(10_000, false, true, true), 10_000);
+        assert_eq!(effective_idle_ms(10_000, true, false, false), 10_000);
+        assert_eq!(effective_idle_ms(10_000, true, true, false), 2_000);
+        assert_eq!(effective_idle_ms(10_000, true, true, true), 1_000);
+        assert_eq!(effective_idle_ms(1_500, true, true, false), 1_500);
+        assert_eq!(effective_idle_ms(1_500, true, true, true), 1_000);
     }
 }
 

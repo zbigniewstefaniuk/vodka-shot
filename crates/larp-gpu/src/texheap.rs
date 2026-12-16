@@ -96,9 +96,8 @@ fn allocator_flags() -> u32 {
 // Larger blocks amortize driver heap creation, but each size pool can
 // retain an empty block and compaction waits for three top blocks of slack.
 // The choice lasts for the run. Allow for a 10-12 GiB launch budget falling
-// below 10 GiB while streaming (#871), even with ample room at startup.
 const BLOCK: u64 = 64 << 20;
-const BLOCK_COMPACT: u64 = 32 << 20;
+const BLOCK_COMPACT: u64 = 16 << 20;
 const BLOCK_STREAMING: u64 = 128 << 20;
 
 fn select_block_size(override_mb: Option<&str>, figures: Option<crate::cardmem::Figures>) -> u64 {

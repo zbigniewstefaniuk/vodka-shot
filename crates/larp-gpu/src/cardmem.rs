@@ -119,11 +119,13 @@ pub(crate) struct Figures {
 }
 
 impl Figures {
-    /// What the layer aims to stay under: the budget less a thirty-second
-    /// of it, at least [`MARGIN_LEAST`].
-    /// (LarpCity PR #5691.)
     pub(crate) fn target(&self) -> u64 {
-        self.budget.saturating_sub((self.budget / 32).max(MARGIN_LEAST))
+        let margin = if self.budget < SHARE_UNDER {
+            (self.budget / 12).max(MARGIN_TIGHT)
+        } else {
+            (self.budget / 32).max(MARGIN_LEAST)
+        };
+        self.budget.saturating_sub(margin)
     }
 
     /// Respect a lower launch budget. A zero DXGI budget gives no usable limit.
@@ -133,10 +135,13 @@ impl Figures {
 
     /// Adapted from Testgithub-cpu's VODKA #1377. Keep the nearest band
     /// whole within the margin. Past the budget, allow both near-band
-    /// drops as in VGLALALA's vodka-rdna 9cd83d07, even without refusals.
     fn pressure_floor(&self) -> u32 {
+        self.pressure_floor_capped(over_budget_floor(self.budget))
+    }
+
+    fn pressure_floor_capped(&self, over_budget: u32) -> u32 {
         if self.over_budget() {
-            MOST_PRESSURE
+            over_budget
         } else if self.budget != 0 && self.used > self.target() {
             CARD_OVER_MOST
         } else {
@@ -146,10 +151,12 @@ impl Figures {
 
     /// The free space the streamed textures' heaps are held at while the
     /// use is near the target (`crate::mips` `Store::trim`): what the
-    /// textures of the next frames take with no heap made. A sixteenth of
-    /// the budget, between [`RESERVE_LEAST`] and [`RESERVE_MOST`].
     pub(crate) fn reserve(&self) -> u64 {
-        (self.budget / 16).clamp(RESERVE_LEAST, RESERVE_MOST)
+        if self.budget < SHARE_UNDER {
+            RESERVE_TIGHT
+        } else {
+            (self.budget / 16).clamp(RESERVE_LEAST, RESERVE_MOST)
+        }
     }
 }
 
@@ -159,9 +166,10 @@ impl Figures {
 /// room.)
 /// (LarpCity PR #5691.)
 const MARGIN_LEAST: u64 = 160 << 20;
-/// The bounds of [`Figures::reserve`].
+const MARGIN_TIGHT: u64 = 384 << 20;
 const RESERVE_LEAST: u64 = 256 << 20;
 const RESERVE_MOST: u64 = 1 << 30;
+const RESERVE_TIGHT: u64 = 128 << 20;
 
 /// How long figures are held when no frame begins (a load).
 const HELD: Duration = Duration::from_millis(50);
@@ -337,6 +345,32 @@ pub(crate) const MOST_PRESSURE: u32 = 4;
 /// The most the card past its target but within budget asks for (far and middle
 /// bands thinned, the nearest whole).
 const CARD_OVER_MOST: u32 = 2;
+
+fn over_budget_floor(budget: u64) -> u32 {
+    static VALUE: std::sync::LazyLock<Option<String>> =
+        std::sync::LazyLock::new(|| std::env::var("LARP_NEAR_THIN_OVER_BUDGET").ok());
+    let floor = over_budget_floor_for(VALUE.as_deref(), budget < SHARE_UNDER);
+    if floor != MOST_PRESSURE {
+        static SAID: std::sync::Once = std::sync::Once::new();
+        SAID.call_once(|| {
+            tracing::info!(
+                level = floor,
+                "streaming pressure: a card past its budget alone thins no nearer than level {floor} \
+                 (tight card / LARP_NEAR_THIN_OVER_BUDGET); pool refusals still reach {MOST_PRESSURE}"
+            )
+        });
+    }
+    floor
+}
+
+fn over_budget_floor_for(value: Option<&str>, tight: bool) -> u32 {
+    match value.map(str::trim) {
+        Some("1" | "on" | "true" | "yes") => MOST_PRESSURE,
+        Some("0" | "off" | "false" | "no") => CARD_OVER_MOST,
+        _ if tight => CARD_OVER_MOST,
+        _ => MOST_PRESSURE,
+    }
+}
 const RAISE_FRAMES: u32 = 8;
 const LOWER_FRAMES: u32 = 450;
 const BOUNCE_FRAMES: u32 = 300;
@@ -488,7 +522,7 @@ pub(crate) fn pressure_tick(frame: u64) {
             refused,
             shortage,
             card_over = card_floor != 0,
-            card_over_budget = card_floor == MOST_PRESSURE,
+            card_over_budget = card.as_ref().is_some_and(Figures::over_budget),
             "streaming pressure: far streamed textures thinned to level {level} of {MOST_PRESSURE} (0: as the title \
              chooses); the nearest keep their detail longest"
         );
@@ -582,6 +616,7 @@ fn summary(level: u32, pool: u64, pool_budget: u64, refused: u64, f: Figures, in
         geometry_heaps_free_mb = mb(geometry.free),
         copies_alive_mb = mb(copies.alive),
         copy_heaps_mb = mb(copies.heaps),
+        copies_moved_to_ram_mb = mb(placeline::DEMOTED_BYTES.load(Relaxed)),
         card_mb = mb(f.used),
         budget_mb = mb(f.budget),
         target_mb = mb(f.target()),
@@ -671,15 +706,18 @@ fn placement_room_since(f: Figures, placed: u64, upscaler: bool) -> u64 {
 /// guides are about 100 MB and frame generation's input copies 30 to 45 MB
 /// a frame held, and the runtimes' own share is not reported.
 const UPSCALER_ROOM: u64 = 512 << 20;
+const UPSCALER_ACTIVE_EXTRA: u64 = 256 << 20;
 
 /// The use the copies placed on the card may bring the card's to: four
 /// fifths of the budget, less [`UPSCALER_ROOM`] on a card under
-/// [`SHARE_UNDER`] with Ray Reconstruction or frame generation on. A copy
-/// past it is placed in the PC's memory, which costs reads over the bus;
-/// past the budget the system pages and the device is removed.
 fn placement_cap(budget: u64, upscaler: bool) -> u64 {
     let cap = budget / 10 * 8;
-    if upscaler && budget < SHARE_UNDER { cap.saturating_sub(UPSCALER_ROOM) } else { cap }
+    if budget < SHARE_UNDER {
+        let reserve = if upscaler { UPSCALER_ROOM + UPSCALER_ACTIVE_EXTRA } else { UPSCALER_ROOM };
+        cap.saturating_sub(reserve)
+    } else {
+        cap
+    }
 }
 
 /// Whether Ray Reconstruction or frame generation is on, so takes card
@@ -879,15 +917,14 @@ mod tests {
     fn an_eight_gb_card_keeps_room_for_the_upscaler_and_frame_generation() {
         let plain = placement_cap(EIGHT_GB_BUDGET, false);
         let upscaled = placement_cap(EIGHT_GB_BUDGET, true);
-        assert_eq!(plain, EIGHT_GB_BUDGET / 10 * 8, "with neither on, as before");
-        assert_eq!(plain - upscaled, UPSCALER_ROOM);
+        assert_eq!(plain, (EIGHT_GB_BUDGET / 10 * 8).saturating_sub(UPSCALER_ROOM));
+        assert_eq!(plain - upscaled, UPSCALER_ACTIVE_EXTRA);
         let f = Figures { budget: EIGHT_GB_BUDGET, system: EIGHT_GB_BUDGET, used: 4 * GIB };
         assert_eq!(placement_room_since(f, 0, true), upscaled - 4 * GIB);
         assert_eq!(placement_room_since(f, 0, false), plain - 4 * GIB);
-        // A placement that fits under four fifths but eats the upscaler's room is refused.
         let f = Figures { used: upscaled, ..f };
         assert_eq!(placement_room_since(f, 0, true), 0);
-        assert!(placement_room_since(f, 0, false) >= UPSCALER_ROOM);
+        assert!(placement_room_since(f, 0, false) >= UPSCALER_ACTIVE_EXTRA);
     }
 
     #[test]
@@ -899,10 +936,13 @@ mod tests {
     }
 
     #[test]
-    fn the_target_is_unchanged_by_the_upscaler_room() {
-        // (LarpCity PR #5691: the margin is a thirty-second now.)
+    fn tight_cards_keep_a_wider_target_margin_and_smaller_reserve() {
         let f = Figures { budget: EIGHT_GB_BUDGET, system: EIGHT_GB_BUDGET, used: 0 };
-        assert_eq!(f.target(), EIGHT_GB_BUDGET - EIGHT_GB_BUDGET / 32);
+        assert_eq!(f.target(), EIGHT_GB_BUDGET - (EIGHT_GB_BUDGET / 12).max(MARGIN_TIGHT));
+        assert_eq!(f.reserve(), RESERVE_TIGHT);
+        let big = Figures { budget: 16 * GIB, system: 16 * GIB, used: 0 };
+        assert_eq!(big.target(), 16 * GIB - (16 * GIB / 32).max(MARGIN_LEAST));
+        assert_eq!(big.reserve(), (16 * GIB / 16).clamp(RESERVE_LEAST, RESERVE_MOST));
     }
 
     #[test]
@@ -912,13 +952,13 @@ mod tests {
         let plain = compaction_threshold_for(f, false);
         assert_eq!(plain, placement_cap(f.budget, false));
         assert!(plain < f.target() - (256 << 20));
-        assert_eq!(compaction_threshold_for(f, true), plain - UPSCALER_ROOM);
+        assert_eq!(compaction_threshold_for(f, true), plain - UPSCALER_ACTIVE_EXTRA);
         for budget in [SHARE_UNDER, 16 * GIB] {
             assert_eq!(compaction_threshold_for(card(budget), true), placement_cap(budget, false));
         }
-        // On a small budget the existing target margin can be tighter.
         let tiny = card(2 * GIB);
-        assert_eq!(compaction_threshold_for(tiny, false), tiny.target() - (256 << 20));
+        assert_eq!(compaction_threshold_for(tiny, false), placement_cap(tiny.budget, false));
+        assert!(placement_cap(tiny.budget, false) < tiny.target() - (256 << 20));
         assert_eq!(compaction_threshold_for(card(256 << 20), false), 0);
     }
 
@@ -1021,12 +1061,10 @@ mod tests {
     }
 
     #[test]
-    fn a_small_cards_target_leaves_a_thirty_second_of_its_budget() {
+    fn a_small_cards_target_keeps_the_tight_margin() {
         let f = |budget: u64| Figures { budget, system: budget, used: 0 };
-        // A 6 GB laptop's budget: 5226 MB, the target 163 MB under it.
-        assert_eq!(f(5226 << 20).target() >> 20, 5226 - 5226 / 32 - 1);
-        // A small budget keeps the least margin.
-        assert_eq!(f(4096 << 20).target(), (4096 - 160) << 20);
+        assert_eq!(f(5226 << 20).target(), (5226 << 20) - ((5226 << 20) / 12).max(MARGIN_TIGHT));
+        assert_eq!(f(4096 << 20).target(), (4096 - 384) << 20);
         // A large one a thirty-second.
         assert_eq!(f(16 << 30).target(), (16 << 30) - (512 << 20));
     }
@@ -1049,12 +1087,13 @@ mod tests {
     fn only_usage_past_a_valid_budget_can_thin_near_bands_without_refusals() {
         for budget in [EIGHT_GB_BUDGET, 16 * GIB] {
             let f = Figures { budget, system: budget, used: 0 };
+            let over = if budget < SHARE_UNDER { CARD_OVER_MOST } else { MOST_PRESSURE };
             for (used, floor) in [
                 (0, 0),
                 (f.target(), 0),
                 (f.target() + 1, 2),
                 (budget, 2),
-                (budget + 1, 4),
+                (budget + 1, over),
             ] {
                 assert_eq!(Figures { used, ..f }.pressure_floor(), floor);
             }
@@ -1064,9 +1103,8 @@ mod tests {
 
     #[test]
     fn sustained_card_overruns_raise_to_four_then_recover_through_the_margin() {
-        // #1905: both the moving DXGI budget and a lower launch cap.
-        for (budget, used) in [(6629_u64, 6813_u64), (5800, 6377)] {
-            let f = Figures { budget: budget << 20, system: 6629 << 20, used: used << 20 };
+        for (budget, used) in [(16384_u64, 17000_u64), (12288, 13000)] {
+            let f = Figures { budget: budget << 20, system: budget << 20, used: used << 20 };
             let over = Sample { card_floor: f.pressure_floor(), ..CALM };
             let mut p = Pressure::default();
             for level in 1..=4 {
@@ -1078,6 +1116,26 @@ mod tests {
             assert_eq!(run(&mut p, margin, LOWER_FRAMES * 3), [3, 2]);
             assert_eq!(run(&mut p, CALM, LOWER_FRAMES * 2), [1, 0]);
         }
+    }
+
+    #[test]
+    fn capped_card_overrun_holds_the_nearest_band() {
+        assert_eq!(over_budget_floor_for(None, false), MOST_PRESSURE);
+        assert_eq!(over_budget_floor_for(None, true), CARD_OVER_MOST);
+        assert_eq!(over_budget_floor_for(Some("1"), true), MOST_PRESSURE);
+        for off in ["0", " 0 ", "off", "false", "no"] {
+            assert_eq!(over_budget_floor_for(Some(off), false), CARD_OVER_MOST, "{off:?}");
+        }
+        let f = Figures { budget: 6629 << 20, system: 6629 << 20, used: 6813 << 20 };
+        assert!(f.over_budget());
+        assert_eq!(f.pressure_floor_capped(MOST_PRESSURE), MOST_PRESSURE);
+        assert_eq!(f.pressure_floor(), CARD_OVER_MOST);
+        let over = Sample { card_floor: CARD_OVER_MOST, ..CALM };
+        let mut p = Pressure::default();
+        assert_eq!(run(&mut p, over, 100_000), [1, 2]);
+        assert_eq!(run(&mut p, Sample { refused: 1, ..over }, RAISE_FRAMES * 2), [3, 4]);
+        assert_eq!(run(&mut p, over, LOWER_FRAMES * 4), [3, 2]);
+        assert_eq!(run(&mut p, CALM, LOWER_FRAMES * 8), [1, 0]);
     }
 
     #[test]

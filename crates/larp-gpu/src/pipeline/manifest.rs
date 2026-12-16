@@ -117,6 +117,7 @@ const RUNTIME_ONLY: &[&str] = &[
     "LARP_KEEP_DRAWN_PIPELINES",
     "LARP_KEEP_WORLD_LOAD",
     "LARP_KEPT_MIPS_MB",
+    "LARP_KEPT_FLOOR_MB",
     "LARP_QUAD_PREWARM",
     "LARP_QUAD_VARIANT_WAIT",
     "LARP_PIPELINE_WAIT_MS",
@@ -212,6 +213,7 @@ const RUNTIME_ONLY: &[&str] = &[
     "LARP_LATEWARP_PATH",
     // Serializes a PSO's first bind at run time; pipelines and blobs are unchanged (#2624).
     "LARP_PSO_FIRST_BIND_LOCK",
+    "LARP_NEAR_THIN_OVER_BUDGET",
     // CPU scheduling, audio, streaming and promoted-stage cache knobs.
     "LARP_DISABLE_ECOQOS",
     "LARP_PROMOTED_STAGE_CACHE",
@@ -969,6 +971,7 @@ mod tests {
             "LARP_TRANSITION_RUNS", "LARP_COALESCE_LIST_BARRIERS",
             "LARP_DLSS_PATH", "LARP_FSR_PATH", "LARP_XESS_PATH",
             "LARP_STRIPED_SWEEP", "LARP_UPLOAD_TAILS", "LARP_PSO_FIRST_BIND_LOCK",
+            "LARP_NEAR_THIN_OVER_BUDGET", "LARP_KEPT_FLOOR_MB",
             "LARP_DISABLE_ECOQOS", "LARP_PROMOTED_STAGE_CACHE",
             "LARP_TEXEVENT_THREADS", "LARP_XMA_SIMD",
             "LARP_SUBRENDER_LPT", "LARP_SUBRENDER_FAST_POP", "LARP_SUBRENDER_A2_FIRST",
