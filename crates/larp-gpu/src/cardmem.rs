@@ -120,12 +120,7 @@ pub(crate) struct Figures {
 
 impl Figures {
     pub(crate) fn target(&self) -> u64 {
-        let margin = if self.budget < SHARE_UNDER {
-            (self.budget / 12).max(MARGIN_TIGHT)
-        } else {
-            (self.budget / 32).max(MARGIN_LEAST)
-        };
-        self.budget.saturating_sub(margin)
+        self.budget.saturating_sub((self.budget / 32).max(MARGIN_LEAST))
     }
 
     /// Respect a lower launch budget. A zero DXGI budget gives no usable limit.
@@ -133,8 +128,7 @@ impl Figures {
         self.budget != 0 && self.used > self.budget
     }
 
-    /// Adapted from Testgithub-cpu's VODKA #1377. Keep the nearest band
-    /// whole within the margin. Past the budget, allow both near-band
+    /// Adapted from Testgithub-cpu's VODKA #1377 and pitxyqq's #3040.
     fn pressure_floor(&self) -> u32 {
         self.pressure_floor_capped(over_budget_floor(self.budget))
     }
@@ -149,14 +143,8 @@ impl Figures {
         }
     }
 
-    /// The free space the streamed textures' heaps are held at while the
-    /// use is near the target (`crate::mips` `Store::trim`): what the
     pub(crate) fn reserve(&self) -> u64 {
-        if self.budget < SHARE_UNDER {
-            RESERVE_TIGHT
-        } else {
-            (self.budget / 16).clamp(RESERVE_LEAST, RESERVE_MOST)
-        }
+        (self.budget / 16).clamp(RESERVE_LEAST, RESERVE_MOST)
     }
 }
 
@@ -166,10 +154,8 @@ impl Figures {
 /// room.)
 /// (LarpCity PR #5691.)
 const MARGIN_LEAST: u64 = 160 << 20;
-const MARGIN_TIGHT: u64 = 384 << 20;
 const RESERVE_LEAST: u64 = 256 << 20;
 const RESERVE_MOST: u64 = 1 << 30;
-const RESERVE_TIGHT: u64 = 128 << 20;
 
 /// How long figures are held when no frame begins (a load).
 const HELD: Duration = Duration::from_millis(50);
@@ -708,8 +694,6 @@ fn placement_room_since(f: Figures, placed: u64, upscaler: bool) -> u64 {
 const UPSCALER_ROOM: u64 = 512 << 20;
 const UPSCALER_ACTIVE_EXTRA: u64 = 256 << 20;
 
-/// The use the copies placed on the card may bring the card's to: four
-/// fifths of the budget, less [`UPSCALER_ROOM`] on a card under
 fn placement_cap(budget: u64, upscaler: bool) -> u64 {
     let cap = budget / 10 * 8;
     if budget < SHARE_UNDER {
@@ -936,13 +920,10 @@ mod tests {
     }
 
     #[test]
-    fn tight_cards_keep_a_wider_target_margin_and_smaller_reserve() {
+    fn the_target_is_unchanged_by_the_upscaler_room() {
+        // (LarpCity PR #5691: the margin is a thirty-second now.)
         let f = Figures { budget: EIGHT_GB_BUDGET, system: EIGHT_GB_BUDGET, used: 0 };
-        assert_eq!(f.target(), EIGHT_GB_BUDGET - (EIGHT_GB_BUDGET / 12).max(MARGIN_TIGHT));
-        assert_eq!(f.reserve(), RESERVE_TIGHT);
-        let big = Figures { budget: 16 * GIB, system: 16 * GIB, used: 0 };
-        assert_eq!(big.target(), 16 * GIB - (16 * GIB / 32).max(MARGIN_LEAST));
-        assert_eq!(big.reserve(), (16 * GIB / 16).clamp(RESERVE_LEAST, RESERVE_MOST));
+        assert_eq!(f.target(), EIGHT_GB_BUDGET - EIGHT_GB_BUDGET / 32);
     }
 
     #[test]
@@ -1061,10 +1042,12 @@ mod tests {
     }
 
     #[test]
-    fn a_small_cards_target_keeps_the_tight_margin() {
+    fn a_small_cards_target_leaves_a_thirty_second_of_its_budget() {
         let f = |budget: u64| Figures { budget, system: budget, used: 0 };
-        assert_eq!(f(5226 << 20).target(), (5226 << 20) - ((5226 << 20) / 12).max(MARGIN_TIGHT));
-        assert_eq!(f(4096 << 20).target(), (4096 - 384) << 20);
+        // A 6 GB laptop's budget: 5226 MB, the target 163 MB under it.
+        assert_eq!(f(5226 << 20).target() >> 20, 5226 - 5226 / 32 - 1);
+        // A small budget keeps the least margin.
+        assert_eq!(f(4096 << 20).target(), (4096 - 160) << 20);
         // A large one a thirty-second.
         assert_eq!(f(16 << 30).target(), (16 << 30) - (512 << 20));
     }
