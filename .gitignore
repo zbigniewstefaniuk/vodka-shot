@@ -2,6 +2,8 @@
 /dist/
 /Run-Bench.ps1
 node_modules/
+/.cargo/local.toml
+/.cargo/*.profdata
 /apps/launcher/src-tauri/target/
 /apps/launcher/dist/
 /launcher/src-tauri/target/

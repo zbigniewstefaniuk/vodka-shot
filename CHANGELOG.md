@@ -27,6 +27,7 @@
 
 ### Builds from source
 - Build for `x86-64-v3` (AVX2) by default, as the release script does. A plain `cargo build`, and launchers that build a custom runner, made a baseline `x86-64` program. An explicit `RUSTFLAGS` still replaces it.
+- **Profile-guided builds from a launcher:** `.cargo/config.toml` takes in `.cargo/local.toml` when it exists. Put the compiler (`build.rustc`) and `-C profile-use=<path>` there, and the Build button of a launcher uses the profile. Git ignores the file, so an update of the sources keeps it. Without it nothing changes.
 - Find the replacement shaders of a plain `cargo build` in `target\shader-replace`. The program stopped at its start with `no replacement shaders` unless they were copied beside it.
 - Run as a Series S when `--console` is not given. The Series X profile needs far more video memory than a 6 GB card has. `--console series-x` still selects it.
 - Read `LARP_*` options from `vodka-shot.env` beside `vodka.exe`, for launchers that pass none to a custom source. `LARP_TITLE_ARGS` holds the game's own arguments.
