@@ -34,6 +34,9 @@
 
 - Fix coloured dashed stripes over lit surfaces, which came with the split recording of lighting in 0.7.4. Two parts of the pass shared the game's lighting values without waiting for each other. The split and its saved time stay. Ported from [#2784](https://github.com/skuza-oss/vodka/pull/2784) by `@lixonik`.
 
+### Shaders
+- **Hair and shadow mask programs:** Three compute programs are 64 lanes wide on the console and run as two joined halves on NVIDIA cards. Only their last part needs both halves, so the shadow sampling before it no longer waits for the other half. On the RTX 2060 the driver takes them, with about a quarter fewer instructions and half the barriers; their time in the game is not measured here. The author saw about 66 ms fall to about 1 ms in a close-up of hair on an RTX 3080 Ti. All shaders are prepared once again. Ported from [#1850](https://github.com/skuza-oss/vodka/pull/1850) by `@motixo`.
+
 ### Processor time on six cores
 - **No exceptions for `insertq` on Intel:** The game uses this AMD instruction in 19 places, and each run of one was an illegal-instruction exception on other processors. Ordinary instructions now do the same work, put in before the game starts. `LARP_PATCH_INSERTQ=0` brings the exceptions back, and `LARP_CLZERO_STATS=1` logs how many there are (`veh_emulated`). The idea is `@startRED`'s in [#1252](https://github.com/skuza-oss/vodka/pull/1252).
 - **Constants kept across draws that write nothing (`epochs`):** Mesh draws and dispatches whose shaders only read buffers no longer end the buffer bindings kept for the next draw. Shaders that store to buffers, unknown code and replacement shaders still do. Adapted from [#2864](https://github.com/skuza-oss/vodka/pull/2864) by `@lixonik`.
