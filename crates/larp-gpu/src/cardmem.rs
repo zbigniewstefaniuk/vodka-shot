@@ -302,7 +302,8 @@ pub(crate) fn adaptive_drop(level: u32, band: u32) -> u32 {
 /// with refusals the elastic budget cannot absorb or below the card's
 /// [pressure floor](Figures::pressure_floor). Down one after a calm of
 /// [`LOWER_FRAMES`] frames (no refusals, the pool under nine tenths of its
-/// budget, pressure above the card's floor), the calm
+/// budget or the level one the card alone raised past [`CARD_OVER_MOST`],
+/// pressure above the card's floor), the calm
 /// asked for doubling each time a lowering is undone soon after
 /// ([`BOUNCE_FRAMES`]), up to [`MOST_BOUNCES`] doublings. A card with room
 /// stays at level 0: nothing changes there.
@@ -317,6 +318,7 @@ pub(crate) struct Pressure {
     bounces: u32,
     /// Frames since the last lowering (saturating).
     since_lower: u32,
+    refused_level: u32,
 }
 
 /// One frame's figures for [`Pressure::step`].
@@ -339,6 +341,7 @@ const RAISE_FRAMES: u32 = 8;
 const LOWER_FRAMES: u32 = 450;
 const BOUNCE_FRAMES: u32 = 300;
 const MOST_BOUNCES: u32 = 3;
+const FULL_POOL_MILLI: u64 = 900;
 
 impl Default for Pressure {
     fn default() -> Self {
@@ -348,7 +351,8 @@ impl Default for Pressure {
 
 impl Pressure {
     /// At level 0, with no lowering behind it.
-    const NEW: Pressure = Pressure { level: 0, hot: 0, calm: 0, bounces: 0, since_lower: u32::MAX };
+    const NEW: Pressure =
+        Pressure { level: 0, hot: 0, calm: 0, bounces: 0, since_lower: u32::MAX, refused_level: 0 };
 
     /// Steps by one frame's figures; the new level if it changed.
     pub(crate) fn step(&mut self, s: Sample) -> Option<u32> {
@@ -365,12 +369,16 @@ impl Pressure {
                     self.bounces = (self.bounces + 1).min(MOST_BOUNCES);
                 }
                 self.level += 1;
+                if s.refused > 0 {
+                    self.refused_level = self.level;
+                }
                 return Some(self.level);
             }
             return None;
         }
         self.hot = 0;
-        if s.pool_milli >= 900 || self.level == floor {
+        let full_pool_holds = s.pool_milli >= FULL_POOL_MILLI && self.level <= self.refused_level.max(CARD_OVER_MOST);
+        if full_pool_holds || self.level == floor {
             self.calm = 0;
             return None;
         }
@@ -378,6 +386,7 @@ impl Pressure {
         if self.level > 0 && self.calm >= LOWER_FRAMES << self.bounces {
             self.calm = 0;
             self.level -= 1;
+            self.refused_level = self.refused_level.min(self.level);
             self.since_lower = 0;
             if self.level == 0 {
                 self.bounces = self.bounces.saturating_sub(1);
@@ -1069,6 +1078,29 @@ mod tests {
             assert_eq!(run(&mut p, margin, LOWER_FRAMES * 3), [3, 2]);
             assert_eq!(run(&mut p, CALM, LOWER_FRAMES * 2), [1, 0]);
         }
+    }
+
+    #[test]
+    fn a_level_the_card_alone_raised_unwinds_while_the_pool_is_full() {
+        let full_pool = Sample { pool_milli: 990, ..CALM };
+        let mut p = Pressure::default();
+        let over_budget = Sample { card_floor: MOST_PRESSURE, ..full_pool };
+        assert_eq!(run(&mut p, over_budget, RAISE_FRAMES * MOST_PRESSURE), [1, 2, 3, 4]);
+        let over_target = Sample { card_floor: CARD_OVER_MOST, ..full_pool };
+        assert_eq!(run(&mut p, over_target, LOWER_FRAMES * 8), [3, 2]);
+        assert!(run(&mut p, full_pool, 10_000).is_empty());
+        assert_eq!(p.level, CARD_OVER_MOST);
+    }
+
+    #[test]
+    fn a_full_pool_holds_the_level_its_refusals_raised() {
+        let full_pool = Sample { pool_milli: 990, ..CALM };
+        let mut p = Pressure::default();
+        assert_eq!(run(&mut p, PRESSED, RAISE_FRAMES * 3), [1, 2, 3]);
+        let over_budget = Sample { card_floor: MOST_PRESSURE, ..full_pool };
+        assert_eq!(run(&mut p, over_budget, RAISE_FRAMES), [4]);
+        assert_eq!(run(&mut p, full_pool, 10_000), [3]);
+        assert_eq!(run(&mut p, CALM, LOWER_FRAMES), [2]);
     }
 
     #[test]
