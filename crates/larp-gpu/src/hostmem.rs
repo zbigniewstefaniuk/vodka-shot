@@ -192,6 +192,7 @@ pub(crate) fn committed(pool: Pool, heap: &D3D12_HEAP_PROPERTIES, resource: &ID3
         unsafe { host.device.GetResourceAllocationInfo(0, &[desc]).SizeInBytes }
     };
     tag(resource, pool, place_of(heap), bytes);
+    crate::residency::keep_pool(resource, pool, heap.Type, desc.Flags);
 }
 
 /// `heap`, made for `pool` and used whole by it, is counted into it until
@@ -200,6 +201,7 @@ pub(crate) fn heap(pool: Pool, heap: &ID3D12Heap) {
     // SAFETY: a plain query of a live heap.
     let desc = unsafe { heap.GetDesc() };
     tag(heap, pool, place_of(&desc.Properties), desc.SizeInBytes);
+    crate::residency::keep_pool(heap, pool, desc.Properties.Type, D3D12_RESOURCE_FLAG_NONE);
 }
 
 /// A heap of `crate::heaps`' of `bytes` was made at `place`;

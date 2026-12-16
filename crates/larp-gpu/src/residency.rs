@@ -7,6 +7,8 @@ use std::sync::{Mutex, OnceLock};
 use windows::Win32::Graphics::Direct3D12::*;
 use windows::core::Interface;
 
+use crate::hostmem::Pool;
+
 // Committed read-only textures can be created before paging completes.
 // Submitted lists wait on the GPU. A descriptor rewritten in place may
 // already be visible to an earlier list, so its writer waits on the CPU.
@@ -232,4 +234,92 @@ fn wait_for(fence: &ID3D12Fence, value: u64) {
 /// enqueues refused, views that waited, queue waits.
 pub(crate) fn async_counts() -> [u64; 4] {
     ASYNC_COUNTS.each_ref().map(|c| c.load(Ordering::Relaxed))
+}
+
+pub(crate) const ABOVE_NORMAL: D3D12_RESIDENCY_PRIORITY = D3D12_RESIDENCY_PRIORITY(0x9000_0000_u32 as i32);
+
+fn priority_of(pool: Pool, flags: D3D12_RESOURCE_FLAGS) -> Option<D3D12_RESIDENCY_PRIORITY> {
+    let drawn_into = flags.0 & (D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET.0 | D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL.0) != 0;
+    let written = flags.0 & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS.0 != 0;
+    match pool {
+        Pool::Textures if drawn_into => Some(D3D12_RESIDENCY_PRIORITY_HIGH),
+        Pool::RayTracing | Pool::Bind | Pool::FedHeap | Pool::FrameGen | Pool::Sharpen | Pool::RayReconstruction => {
+            Some(D3D12_RESIDENCY_PRIORITY_HIGH)
+        }
+        Pool::Textures if written => Some(ABOVE_NORMAL),
+        Pool::Copies => Some(ABOVE_NORMAL),
+        _ => None,
+    }
+}
+
+pub(crate) fn keep_pool(object: &ID3D12Pageable, pool: Pool, heap: D3D12_HEAP_TYPE, flags: D3D12_RESOURCE_FLAGS) {
+    if heap == D3D12_HEAP_TYPE_DEFAULT
+        && let Some(priority) = priority_of(pool, flags)
+    {
+        keep(object, priority);
+    }
+}
+
+pub(crate) fn keep(object: &ID3D12Pageable, priority: D3D12_RESIDENCY_PRIORITY) {
+    static ON: OnceLock<bool> = OnceLock::new();
+    if !*ON.get_or_init(|| crate::enabled_by_default("LARP_RESIDENCY_PRIORITY")) {
+        return;
+    }
+    if let Err(error) = set_priority(object, priority) {
+        static SAID: AtomicBool = AtomicBool::new(false);
+        if !SAID.swap(true, Ordering::Relaxed) {
+            tracing::warn!(%error, "residency: a priority was refused, the system chooses what leaves a full card");
+        }
+    }
+}
+
+fn set_priority(object: &ID3D12Pageable, priority: D3D12_RESIDENCY_PRIORITY) -> windows::core::Result<()> {
+    let mut device: Option<ID3D12Device1> = None;
+    let objects = [Some(object.clone())];
+    // SAFETY: a live object of the device, and one priority for the one object.
+    unsafe {
+        object.GetDevice(&mut device)?;
+        device.ok_or_else(windows::core::Error::empty)?.SetResidencyPriority(1, objects.as_ptr(), &priority)
+    }
+}
+
+#[cfg(test)]
+mod priority_tests {
+    use super::*;
+
+    #[test]
+    fn what_every_frame_needs_leaves_the_card_last() {
+        let order = [D3D12_RESIDENCY_PRIORITY_NORMAL, ABOVE_NORMAL, D3D12_RESIDENCY_PRIORITY_HIGH].map(|p| p.0 as u32);
+        assert!(order.is_sorted_by(|a, b| a < b));
+        let none = D3D12_RESOURCE_FLAG_NONE;
+        for flags in [D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL] {
+            assert_eq!(priority_of(Pool::Textures, flags), Some(D3D12_RESIDENCY_PRIORITY_HIGH));
+        }
+        assert_eq!(priority_of(Pool::RayTracing, none), Some(D3D12_RESIDENCY_PRIORITY_HIGH));
+        assert_eq!(priority_of(Pool::Textures, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS), Some(ABOVE_NORMAL));
+        assert_eq!(priority_of(Pool::Copies, none), Some(ABOVE_NORMAL));
+        for pool in [Pool::Textures, Pool::Streamed, Pool::Geometry] {
+            assert_eq!(priority_of(pool, none), None);
+        }
+    }
+
+    #[test]
+    #[ignore = "needs a D3D12 device"]
+    fn the_driver_takes_every_priority_of_a_heap() {
+        let mut device: Option<ID3D12Device> = None;
+        // SAFETY: plain creation on the default adapter.
+        unsafe { D3D12CreateDevice(None, windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_12_0, &mut device) }.unwrap();
+        let desc = D3D12_HEAP_DESC {
+            SizeInBytes: 64 << 10,
+            Properties: D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_DEFAULT, ..Default::default() },
+            Flags: D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS,
+            ..Default::default()
+        };
+        let mut heap: Option<ID3D12Heap> = None;
+        // SAFETY: plain creation.
+        unsafe { device.unwrap().CreateHeap(&desc, &mut heap) }.unwrap();
+        for priority in [ABOVE_NORMAL, D3D12_RESIDENCY_PRIORITY_HIGH] {
+            set_priority(heap.as_ref().unwrap(), priority).unwrap();
+        }
+    }
 }

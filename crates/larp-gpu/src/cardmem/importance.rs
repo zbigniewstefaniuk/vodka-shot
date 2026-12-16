@@ -4,6 +4,7 @@ use std::time::Duration;
 use super::Figures;
 
 const FIT_EVERY_FRAMES: u64 = 8;
+const REFRESH_EVERY_FRAMES: u64 = 64;
 const START_UNDER_TARGET: u64 = 512 << 20;
 const STREAMED_FLOOR: u64 = 512 << 20;
 const SPARE_ROOM: i64 = 96 << 20;
@@ -43,7 +44,8 @@ pub fn turn() -> Turn {
         STARTED.store(true, Relaxed);
         tracing::info!("card memory: streamed textures are now thinned by importance");
     }
-    if crate::frame::current().is_multiple_of(FIT_EVERY_FRAMES) { Turn::Fit } else { Turn::Rest }
+    let frame = crate::frame::current();
+    if frame.is_multiple_of(FIT_EVERY_FRAMES) && due(frame, room()) { Turn::Fit } else { Turn::Rest }
 }
 
 pub fn room() -> Option<i64> {
@@ -66,6 +68,10 @@ pub fn took(time: Duration) {
 pub(super) fn runs_and_mean_micros() -> (u64, u64) {
     let runs = RUNS.swap(0, Relaxed);
     (runs, MICROS.swap(0, Relaxed) / runs.max(1))
+}
+
+fn due(frame: u64, room: Option<i64>) -> bool {
+    room != Some(0) || frame.is_multiple_of(REFRESH_EVERY_FRAMES)
 }
 
 fn near_target(f: Figures) -> bool {
@@ -97,6 +103,13 @@ mod tests {
         assert!(near_target(card(4600)));
         assert!(!near_target(Figures { budget: 16 << 30, system: 16 << 30, used: 16 << 30 }));
         assert!(!near_target(Figures { budget: 0, system: 0, used: 16 << 30 }));
+    }
+
+    #[test]
+    fn a_balanced_card_is_looked_at_less_often() {
+        assert!(due(8, Some(-1)) && due(8, Some(1)) && due(8, None));
+        assert!(!due(8, Some(0)));
+        assert!(due(REFRESH_EVERY_FRAMES, Some(0)));
     }
 
     #[test]

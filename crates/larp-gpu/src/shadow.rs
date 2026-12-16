@@ -2063,6 +2063,7 @@ pub(crate) fn let_go_idle() {
     const IDLE_FRAMES: u64 = 4;
     crate::memory::trim_idle();
     crate::cardmem::placeline::demote();
+    crate::rt::trim_live_tables();
     let (over_target, over_budget) =
         crate::cardmem::figures().map_or((false, false), |f| (f.used > f.target(), f.used > f.budget));
     let_go_idle_with(
@@ -6274,6 +6275,10 @@ pub(crate) fn place_move(copy: &Arc<Shadow>, bytes: u64, frame: u64) -> bool {
     old.place.promoted();
     crate::host::retire(old);
     true
+}
+
+pub(crate) fn card_copies_bytes() -> u64 {
+    CARD_BYTES[0].load(Ordering::Relaxed)
 }
 
 pub(crate) fn demote_cold(budget_bytes: u64, idle_ms: u64, idle_frames: u64) -> u64 {

@@ -209,6 +209,14 @@ impl Kind {
     fn on_card(self) -> bool {
         CARD_KINDS.contains(&self)
     }
+
+    fn priority(self) -> Option<D3D12_RESIDENCY_PRIORITY> {
+        match self {
+            Kind::Card | Kind::CardTilesFixed => Some(D3D12_RESIDENCY_PRIORITY_HIGH),
+            Kind::CardCopies => Some(crate::residency::ABOVE_NORMAL),
+            Kind::CardGeometry | Kind::Upload | Kind::ReadBack | Kind::Shared => None,
+        }
+    }
 }
 
 struct Heap<H = ID3D12Heap> {
@@ -717,6 +725,9 @@ fn grow(device: &ID3D12Device, kind: Kind, len: u64) -> Option<Cut> {
     };
     crate::made::at("heap of placed buffers", size);
     crate::hostmem::heap_of_pieces(kind.place(), size);
+    if let Some(priority) = kind.priority() {
+        crate::residency::keep(&heap, priority);
+    }
     crate::host::name(&heap, || heap_name(kind, size));
     let mut made = Heap::new(heap.clone(), size, (len == 0).then(crate::host::now_ms));
     if len != 0 {

@@ -604,6 +604,7 @@ fn summary(level: u32, pool: u64, pool_budget: u64, refused: u64, f: Figures, in
         geometry_heaps_free_mb = mb(geometry.free),
         copies_alive_mb = mb(copies.alive),
         copy_heaps_mb = mb(copies.heaps),
+        copies_movable_mb = mb(crate::shadow::card_copies_bytes()),
         copies_moved_to_ram_mb = mb(placeline::DEMOTED_BYTES.load(Relaxed)),
         importance_room_mb = importance::room().map(|room| room >> 20),
         importance_runs,
@@ -697,16 +698,10 @@ fn placement_room_since(f: Figures, placed: u64, upscaler: bool) -> u64 {
 /// guides are about 100 MB and frame generation's input copies 30 to 45 MB
 /// a frame held, and the runtimes' own share is not reported.
 const UPSCALER_ROOM: u64 = 512 << 20;
-const UPSCALER_ACTIVE_EXTRA: u64 = 256 << 20;
 
 fn placement_cap(budget: u64, upscaler: bool) -> u64 {
     let cap = budget / 10 * 8;
-    if budget < SHARE_UNDER {
-        let reserve = if upscaler { UPSCALER_ROOM + UPSCALER_ACTIVE_EXTRA } else { UPSCALER_ROOM };
-        cap.saturating_sub(reserve)
-    } else {
-        cap
-    }
+    if upscaler && budget < SHARE_UNDER { cap.saturating_sub(UPSCALER_ROOM) } else { cap }
 }
 
 /// Whether Ray Reconstruction or frame generation is on, so takes card
@@ -906,14 +901,14 @@ mod tests {
     fn an_eight_gb_card_keeps_room_for_the_upscaler_and_frame_generation() {
         let plain = placement_cap(EIGHT_GB_BUDGET, false);
         let upscaled = placement_cap(EIGHT_GB_BUDGET, true);
-        assert_eq!(plain, (EIGHT_GB_BUDGET / 10 * 8).saturating_sub(UPSCALER_ROOM));
-        assert_eq!(plain - upscaled, UPSCALER_ACTIVE_EXTRA);
+        assert_eq!(plain, EIGHT_GB_BUDGET / 10 * 8, "with neither on, as before");
+        assert_eq!(plain - upscaled, UPSCALER_ROOM);
         let f = Figures { budget: EIGHT_GB_BUDGET, system: EIGHT_GB_BUDGET, used: 4 * GIB };
         assert_eq!(placement_room_since(f, 0, true), upscaled - 4 * GIB);
         assert_eq!(placement_room_since(f, 0, false), plain - 4 * GIB);
         let f = Figures { used: upscaled, ..f };
         assert_eq!(placement_room_since(f, 0, true), 0);
-        assert!(placement_room_since(f, 0, false) >= UPSCALER_ACTIVE_EXTRA);
+        assert!(placement_room_since(f, 0, false) >= UPSCALER_ROOM);
     }
 
     #[test]
@@ -938,13 +933,12 @@ mod tests {
         let plain = compaction_threshold_for(f, false);
         assert_eq!(plain, placement_cap(f.budget, false));
         assert!(plain < f.target() - (256 << 20));
-        assert_eq!(compaction_threshold_for(f, true), plain - UPSCALER_ACTIVE_EXTRA);
+        assert_eq!(compaction_threshold_for(f, true), plain - UPSCALER_ROOM);
         for budget in [SHARE_UNDER, 16 * GIB] {
             assert_eq!(compaction_threshold_for(card(budget), true), placement_cap(budget, false));
         }
         let tiny = card(2 * GIB);
-        assert_eq!(compaction_threshold_for(tiny, false), placement_cap(tiny.budget, false));
-        assert!(placement_cap(tiny.budget, false) < tiny.target() - (256 << 20));
+        assert_eq!(compaction_threshold_for(tiny, false), tiny.target() - (256 << 20));
         assert_eq!(compaction_threshold_for(card(256 << 20), false), 0);
     }
 
