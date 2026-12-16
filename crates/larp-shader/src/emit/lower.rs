@@ -7051,17 +7051,9 @@ impl<'a> Lower<'a> {
             .unwrap_or(self.cur_ir)
     }
 
-    /// Whether Wave64-on-Wave32 2-bank ping-pong LDS exchanges are active
-    /// (default ON; disable with `LARP_PINGPONG_EXCHANGE=0`).
     fn ping_pong_exchange_enabled() -> bool {
         static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        *ENABLED.get_or_init(|| match std::env::var("LARP_PINGPONG_EXCHANGE") {
-            Ok(raw) => {
-                let s = raw.trim();
-                !(s == "0" || s.eq_ignore_ascii_case("off") || s.eq_ignore_ascii_case("false"))
-            }
-            Err(_) => true,
-        })
+        *ENABLED.get_or_init(|| std::env::var("LARP_PINGPONG_EXCHANGE").is_ok_and(|raw| raw.trim() == "1"))
     }
 
     /// Returns the active bank base (`pair + p`, patched by

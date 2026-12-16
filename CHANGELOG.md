@@ -33,6 +33,8 @@
 - Read `LARP_*` options from `vodka-shot.env` beside `vodka.exe`, for launchers that pass none to a custom source. `LARP_TITLE_ARGS` holds the game's own arguments.
 - Look for DLSS in the `dlss` folder beside `vodka.exe` when `LARP_DLSS_PATH` is not set.
 
+- **Black patches in mirrors:** The part of the split lighting that draws the mirror gets its filter weights too. They were set only for the part before it. Ported from [#3543](https://github.com/skuza-oss/vodka/pull/3543) by `@CHampppppppp`.
+- **Trails in reflections:** `LARP_PINGPONG_EXCHANGE` is off unless it is `1`. Players of several NVIDIA cards found that it doubles and smears reflections. All shaders are prepared once more. Adapted from [#2835](https://github.com/skuza-oss/vodka/pull/2835) by `@HombaGay420`.
 - Fix coloured dashed stripes over lit surfaces, which came with the split recording of lighting in 0.7.4. Two parts of the pass shared the game's lighting values without waiting for each other. The split and its saved time stay. Ported from [#2784](https://github.com/skuza-oss/vodka/pull/2784) by `@lixonik`.
 
 ### Shaders
