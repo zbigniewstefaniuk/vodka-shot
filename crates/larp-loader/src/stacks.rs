@@ -56,12 +56,9 @@ struct BasicInfo {
 
 /// `GetThreadContext` wants a 16-byte aligned context.
 #[repr(C, align(16))]
-struct Aligned(CONTEXT);
+pub(crate) struct Aligned(pub(crate) CONTEXT);
 
-/// Prints every other thread's stack to stderr. Each thread is suspended
-/// only while its context is read and unwound into a buffer allocated
-/// beforehand (it may hold the heap lock).
-pub fn dump_stacks() {
+pub(crate) fn other_threads() -> Vec<u32> {
     // SAFETY: plain queries and a snapshot of this process's threads.
     let (me, process, snapshot) = unsafe {
         (
@@ -70,10 +67,10 @@ pub fn dump_stacks() {
             CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0),
         )
     };
-    if snapshot == INVALID_HANDLE_VALUE {
-        return;
-    }
     let mut ids = Vec::new();
+    if snapshot == INVALID_HANDLE_VALUE {
+        return ids;
+    }
     // SAFETY: zeroed is a valid THREADENTRY32; its size is set before use.
     let mut entry: THREADENTRY32 = unsafe { std::mem::zeroed() };
     entry.dwSize = size_of::<THREADENTRY32>() as u32;
@@ -88,6 +85,14 @@ pub fn dump_stacks() {
     }
     // SAFETY: we opened it.
     unsafe { CloseHandle(snapshot) };
+    ids
+}
+
+/// Prints every other thread's stack to stderr. Each thread is suspended
+/// only while its context is read and unwound into a buffer allocated
+/// beforehand (it may hold the heap lock).
+pub fn dump_stacks() {
+    let ids = other_threads();
     let mut stderr = std::io::stderr();
     let _ = writeln!(stderr, "larp: stacks of {} threads", ids.len());
     for id in ids {
@@ -162,7 +167,7 @@ fn frames_of(thread: HANDLE) -> (Vec<u64>, (i32, i32)) {
     (frames, (info.priority, info.base_priority))
 }
 
-fn start_of(thread: HANDLE) -> usize {
+pub(crate) fn start_of(thread: HANDLE) -> usize {
     let mut start = 0usize;
     // SAFETY: writes one pointer-sized start address.
     unsafe {
@@ -177,7 +182,7 @@ fn start_of(thread: HANDLE) -> usize {
     start
 }
 
-fn name_of(thread: HANDLE) -> String {
+pub(crate) fn name_of(thread: HANDLE) -> String {
     let mut name = std::ptr::null_mut();
     // SAFETY: the system allocates the string; we free it with LocalFree.
     unsafe {
