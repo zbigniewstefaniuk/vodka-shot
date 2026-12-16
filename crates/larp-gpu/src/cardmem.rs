@@ -48,6 +48,7 @@ use std::time::{Duration, Instant};
 
 use crate::hostmem::Pool;
 
+pub mod importance;
 pub(crate) mod placeline;
 
 /// What may be done with a pool's memory when the use nears the target
@@ -496,7 +497,7 @@ pub(crate) fn pressure_tick(frame: u64) {
     let delta = seen.sample(budget_total, space_total);
     let refused = delta.budget.saturating_add(delta.space);
     let next_budget = card.and_then(|f| crate::pager::elastic_tick(f.used, texture_heap_room(), f.target(), delta.budget));
-    let card_floor = card.as_ref().map_or(0, Figures::pressure_floor);
+    let card_floor = card.as_ref().filter(|_| !importance::replaces_thinning()).map_or(0, Figures::pressure_floor);
     let pool_milli = if budget == 0 { 0 } else { (u128::from(used) * 1000 / u128::from(budget)) as u64 };
     let shortage = shortage(refused, delta.space, budget, next_budget);
     if let Some(level) = p.step(Sample { refused: shortage, pool_milli, card_floor }) {
@@ -583,6 +584,7 @@ fn summary(level: u32, pool: u64, pool_budget: u64, refused: u64, f: Figures, in
     let geometry = crate::heaps::usage(crate::heaps::Kind::CardGeometry);
     let copies = crate::ownedslab::card_use();
     let streamed = crate::texevents::streamed_bytes();
+    let (importance_runs, importance_mean_us) = importance::runs_and_mean_micros();
     #[cfg(windows)]
     let [ram_mb, committed_mb, pc_ram_free_mb, pc_commit_free_mb] = host_memory_mb();
     #[cfg(not(windows))]
@@ -603,6 +605,9 @@ fn summary(level: u32, pool: u64, pool_budget: u64, refused: u64, f: Figures, in
         copies_alive_mb = mb(copies.alive),
         copy_heaps_mb = mb(copies.heaps),
         copies_moved_to_ram_mb = mb(placeline::DEMOTED_BYTES.load(Relaxed)),
+        importance_room_mb = importance::room().map(|room| room >> 20),
+        importance_runs,
+        importance_mean_us,
         card_mb = mb(f.used),
         budget_mb = mb(f.budget),
         target_mb = mb(f.target()),

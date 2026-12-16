@@ -2061,6 +2061,7 @@ fn effective_idle_ms(ram_ms: u64, on_card: bool, vram_over_target: bool, vram_ov
 
 pub(crate) fn let_go_idle() {
     const IDLE_FRAMES: u64 = 4;
+    crate::memory::trim_idle();
     let (over_target, over_budget) =
         crate::cardmem::figures().map_or((false, false), |f| (f.used > f.target(), f.used > f.budget));
     let_go_idle_with(

@@ -2308,6 +2308,78 @@ pub fn stream_band_choice(blake3_hex: &str, base: usize) {
     }
 }
 
+struct Importance {
+    base: usize,
+    title: larp_game::hooks::ImportanceFit,
+}
+
+static IMPORTANCE: std::sync::OnceLock<Importance> = std::sync::OnceLock::new();
+static IMPORTANCE_STEP: AtomicUsize = AtomicUsize::new(0);
+static IMPORTANCE_FIT: AtomicUsize = AtomicUsize::new(0);
+
+extern "system" fn importance_stepped() {
+    use larp_hle::cardmem::importance::{self, Turn};
+    let turn = importance::turn();
+    if turn == Turn::Rest {
+        return;
+    }
+    if turn == Turn::Fit
+        && let Some(importance) = IMPORTANCE.get()
+    {
+        // SAFETY: the title's byte in its mapped image, read only by the functions below.
+        unsafe { ((importance.base + importance.title.limited) as *mut u8).write_volatile(1) };
+    }
+    // SAFETY: the function as it was.
+    let original: extern "system" fn() = unsafe { std::mem::transmute(IMPORTANCE_STEP.load(Ordering::Acquire)) };
+    let began = std::time::Instant::now();
+    original();
+    if turn == Turn::Fit {
+        importance::took(began.elapsed());
+    }
+}
+
+extern "system" fn importance_fitted(owners: usize) -> u64 {
+    if let Some(room) = larp_hle::cardmem::importance::room()
+        && let Some(Importance { base, title }) = IMPORTANCE.get()
+    {
+        // SAFETY: the title's counters in its mapped image, under the lock its caller holds.
+        unsafe {
+            let used = ((base + title.used) as *const i64).read_volatile();
+            let budget = ((base + title.budget) as *const i64).read_volatile();
+            let reserve = larp_hle::cardmem::importance::reserve(budget - used, room);
+            ((base + title.reserve) as *mut i64).write_volatile(reserve);
+        }
+    }
+    // SAFETY: the function as it was, with its own argument.
+    let original: extern "system" fn(usize) -> u64 =
+        unsafe { std::mem::transmute(IMPORTANCE_FIT.load(Ordering::Acquire)) };
+    original(owners)
+}
+
+pub fn importance_fit(blake3_hex: &str, base: usize) {
+    if !larp_hle::cardmem::importance::wanted() {
+        return;
+    }
+    let Some(title) = larp_game::hooks::hooks(blake3_hex).and_then(|h| h.importance_fit) else {
+        tracing::warn!("hook: none for this build (importance fit): streamed textures are thinned by distance");
+        return;
+    };
+    let _ = IMPORTANCE.set(Importance { base, title });
+    let hooks = [
+        (title.fit, importance_fitted as *const () as usize, &IMPORTANCE_FIT),
+        (title.step, importance_stepped as *const () as usize, &IMPORTANCE_STEP),
+    ];
+    for (function, hook, original) in hooks {
+        // SAFETY: the table is for this exact image (its hash), mapped at `base`, and no title code runs yet.
+        if let Err(e) = unsafe { larp_loader::detour(base + function.rva, function.entry, function.rip_relative, hook, original) } {
+            tracing::warn!("hook: importance fit at title+{:#x} not placed: {e}", function.rva);
+            return;
+        }
+    }
+    larp_hle::cardmem::importance::placed();
+    tracing::info!("hook: a full card thins the least important streamed textures first (LARP_IMPORTANCE_FIT)");
+}
+
 /// `frame_settings_mgr_apply` and `frame_settings_mgr_update` as they were.
 static SETTINGS_APPLY: AtomicUsize = AtomicUsize::new(0);
 #[cfg(feature = "diagnostics")]

@@ -3,6 +3,20 @@
 //! checks before it writes, and what it moves), and what the function
 //! means to us. Offsets are for one exact executable.
 
+/// The title's own thinning of streamed textures by importance. `step` sorts
+/// their owners and calls `fit(ctx)`, which caps the least important ones
+/// until the pool's budget less its use and `reserve` holds the rest. `step`
+/// does nothing while the byte `limited` is 0.
+#[derive(Debug, Clone, Copy)]
+pub struct ImportanceFit {
+    pub step: Function,
+    pub fit: Function,
+    pub limited: usize,
+    pub reserve: usize,
+    pub used: usize,
+    pub budget: usize,
+}
+
 /// A title function to detour.
 #[derive(Debug, Clone, Copy)]
 pub struct Function {
@@ -1243,6 +1257,7 @@ pub struct Hooks {
     /// Replaced whole (`apps/larp` `hooks.rs`
     /// `stream_band`).
     pub stream_band: Option<Function>,
+    pub importance_fit: Option<ImportanceFit>,
     pub settings: Option<SettingsManager>,
     pub copy_back: Option<CopyBack>,
     pub mip_counts: Option<MipCounts>,
@@ -1719,6 +1734,14 @@ const HOOKS: &[Hooks] = &[Hooks {
     // test r8d, r8d; jz short (compared only: the function is replaced, not
     // run).
     stream_band: Some(Function { rva: 0x4F5_0520, entry: &[0x45, 0x85, 0xC0, 0x74, 0x2C], rip_relative: &[] }),
+    importance_fit: Some(ImportanceFit {
+        step: Function { rva: 0x1B_2CD0, entry: &[0x41, 0x57, 0x41, 0x56, 0x41, 0x55], rip_relative: &[] },
+        fit: Function { rva: 0x3E4_4840, entry: &[0x41, 0x57, 0x41, 0x56, 0x41, 0x54], rip_relative: &[] },
+        limited: 0x98C_C2A6,
+        reserve: 0x98C_C298,
+        used: 0x98D_26D8,
+        budget: 0x9C3_E060,
+    }),
     settings: Some(SettingsManager {
         apply: Function {
             rva: 0x1D7_0C40,
