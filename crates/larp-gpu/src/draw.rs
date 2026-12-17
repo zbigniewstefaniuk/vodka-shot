@@ -571,8 +571,6 @@ fn every_rebound_stride_table_lives_until_the_list_is_released() {
 /// What one title list has set, and what its host list was last given.
 #[derive(Default)]
 pub(crate) struct State {
-    /// The first bound target is a half-size interface copy
-    /// (`crate::ui_half`).
     half_target: bool,
     pipeline: usize,
     /// View heap, sampler heap.
@@ -5201,9 +5199,6 @@ impl State {
         self.pipeline = pipeline as usize;
     }
 
-    /// A draw into a half-size interface copy with the title's 4K
-    /// viewport: its viewports and scissors set halved, for the draw
-    /// (`crate::ui_half`). Whether they were (the caller puts them back).
     fn half_ui(&self, list: &HostList) -> bool {
         if !self.half_target || !crate::ui_half::exceeds(&self.viewports) {
             return false;

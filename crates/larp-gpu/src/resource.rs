@@ -89,15 +89,15 @@ pub(crate) struct HeapDesc {
 pub(crate) struct ResourceDesc {
     dimension: u32,
     alignment: u64,
-    width: u64,
-    height: u32,
+    pub(crate) width: u64,
+    pub(crate) height: u32,
     depth_or_array_size: u16,
-    mip_levels: u16,
-    format: u32,
+    pub(crate) mip_levels: u16,
+    pub(crate) format: u32,
     sample_count: u32,
     sample_quality: u32,
     layout: u32,
-    flags: u32,
+    pub(crate) flags: u32,
 }
 
 impl ResourceDesc {
@@ -2348,9 +2348,7 @@ fn host_texture(
     }
     let host = crate::host::host()?;
     let mut d = host_desc(desc);
-    // The title's 4K interface targets, half size on a card short of
-    // memory with a 1080p output (`crate::ui_half`).
-    let half = title.is_some() && crate::ui_half::wanted_now(d.width, d.height, d.format, d.flags, d.mip_levels, at);
+    let half = title.is_some() && crate::ui_half::halves_colour(&d, at);
     if half {
         (d.width, d.height) = crate::ui_half::HALF;
     }
@@ -2430,11 +2428,7 @@ fn host_texture(
     let pool_plain = D3D12_RESOURCE_DESC { Flags: D3D12_RESOURCE_FLAGS(pool_desc(d).flags as i32), ..plain };
     let pool_desc1 = D3D12_RESOURCE_DESC1 { Flags: pool_plain.Flags, ..desc1 };
     let in_pool = if at != 0 { crate::poolheap::texture(at, &pool_plain) } else { None };
-    // A 4K depth and stencil target outside the alias pool, half size
-    // with the interface targets (`crate::ui_half`); the one laid out in
-    // the pool, which the interface draws with, keeps its size.
-    let half_depth = in_pool.is_none()
-        && crate::ui_half::depth_wanted_now(d.width, d.height, d.format, d.flags, d.mip_levels);
+    let half_depth = in_pool.is_none() && crate::ui_half::halves_depth(&d);
     let desc1 = if half_depth {
         D3D12_RESOURCE_DESC1 { Width: crate::ui_half::HALF.0, Height: crate::ui_half::HALF.1, ..desc1 }
     } else {
