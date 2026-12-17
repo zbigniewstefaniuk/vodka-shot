@@ -64,6 +64,7 @@ use crate::emit::shader::{
 
 mod amd_branches;
 mod guarded;
+mod road_normals;
 use amd_branches::AmdBranches;
 
 /// Dead-code elimination.
@@ -2324,6 +2325,7 @@ impl Module {
             // declaration is invalid even when instruction DCE is disabled.
             self.drop_unused_functions();
         }
+        self.road_normal_gradients();
     }
 
     fn relax_class_products(&mut self) -> bool {
