@@ -12485,6 +12485,7 @@ impl State {
         // SAFETY: an open list with everything set; the scratch buffer and
         // host copies are kept alive by the list, and the signature is cached on `self.last_sig`.
         let signature = &self.last_sig.2.as_ref().unwrap().0;
+        crate::cardmem::jump::note_indirect(max, counter.is_some());
         if let Some((param, dword)) = parts {
             unsafe {
                 for part in 0..crate::indirect::SPLIT {

@@ -33,7 +33,7 @@ use std::sync::atomic::{
     AtomicBool, AtomicU32, AtomicU64,
     Ordering::{Acquire, Relaxed, Release},
 };
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use windows::Win32::Graphics::Direct3D12::*;
 
@@ -74,8 +74,41 @@ struct State {
     /// In a thread's allocators for the frame ([`Taken`]): lists may still
     /// be opened on it.
     taken: bool,
-    /// The last frame a list was opened on it, for the counts.
     frame: u64,
+    turn: u64,
+}
+
+impl State {
+    fn take(&mut self, taken: bool, frame: u64) -> u64 {
+        self.leases += 1;
+        self.taken = taken;
+        self.frame = frame;
+        self.turn += 1;
+        self.turn
+    }
+
+    fn reclaim_idle(&mut self, now: u64) -> bool {
+        let idle = self.taken && self.leases == 0 && now.saturating_sub(self.frame) >= IDLE_AFTER_FRAMES;
+        if idle {
+            self.taken = false;
+            self.turn += 1;
+        }
+        idle
+    }
+
+    fn let_go(&mut self, turn: u64) -> bool {
+        let owned = self.turn == turn;
+        if owned {
+            self.taken = false;
+        }
+        owned && self.leases == 0
+    }
+}
+
+#[derive(Clone)]
+struct Held {
+    pooled: Arc<Pooled>,
+    turn: u64,
 }
 
 impl Drop for Pooled {
@@ -121,6 +154,53 @@ fn lock(pooled: &Pooled) -> std::sync::MutexGuard<'_, State> {
 
 /// Allocators reset, with no list recorded from them, by kind.
 static FREE: Mutex<[Vec<Arc<Pooled>>; 3]> = Mutex::new([Vec::new(), Vec::new(), Vec::new()]);
+
+static MADE: Mutex<Vec<Weak<Pooled>>> = Mutex::new(Vec::new());
+
+const IDLE_AFTER_FRAMES: u64 = 2;
+const STALE_AFTER_FRAMES: u64 = 60;
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Census {
+    pub(crate) alive: [usize; KINDS.len()],
+    pub(crate) unreset: [usize; KINDS.len()],
+    pub(crate) stale: usize,
+    pub(crate) oldest_frames: u64,
+    pub(crate) reclaimed_so_far: u64,
+}
+
+impl Census {
+    fn count(&mut self, kind: usize, state: &State, now: u64) {
+        self.alive[kind] += 1;
+        if state.leases == 0 && !state.taken {
+            return;
+        }
+        let age = now.saturating_sub(state.frame);
+        self.unreset[kind] += 1;
+        self.stale += usize::from(age > STALE_AFTER_FRAMES);
+        self.oldest_frames = self.oldest_frames.max(age);
+    }
+}
+
+pub(crate) fn reset_idle() -> Census {
+    let now = crate::queue::presented();
+    let mut census = Census::default();
+    let mut idle = Vec::new();
+    MADE.lock().unwrap_or_else(|e| e.into_inner()).retain(|made| {
+        let Some(pooled) = made.upgrade() else { return false };
+        let mut state = lock(&pooled);
+        let reclaimed = state.reclaim_idle(now);
+        census.count(pooled.kind, &state, now);
+        drop(state);
+        if reclaimed {
+            idle.push(pooled);
+        }
+        true
+    });
+    census.reclaimed_so_far = COUNTS[RECLAIMED].fetch_add(idle.len() as u64, Relaxed) + idle.len() as u64;
+    idle.into_iter().for_each(free);
+    census
+}
 
 /// About fifteen seconds for an allocator reset every frame at 40 FPS.
 const RETIRE_AFTER_WINE: u32 = 600;
@@ -195,7 +275,7 @@ fn free(pooled: Arc<Pooled>) {
 /// A thread's allocators for the frame, by kind.
 struct Taken {
     frame: u64,
-    by_kind: [Vec<Arc<Pooled>>; 3],
+    by_kind: [Vec<Held>; 3],
 }
 
 fn drain_preserving_capacity<T>(items: &mut Vec<T>, mut consume: impl FnMut(T)) {
@@ -215,6 +295,36 @@ mod tests {
         assert_eq!(retirement_limit(Some(" 0 "), true), 0);
         assert_eq!(retirement_limit(Some("12"), false), 12);
         assert_eq!(retirement_limit(Some("invalid"), true), 600);
+    }
+
+    #[test]
+    fn census_counts_what_is_not_reset_by_kind_and_tells_a_lingering_list() {
+        const NOW: u64 = 1_000;
+        let state = |leases, taken, frame| State { leases, taken, frame, turn: 1 };
+        let mut census = Census::default();
+        census.count(DIRECT, &state(0, false, 0), NOW);
+        census.count(DIRECT, &state(2, true, NOW), NOW);
+        census.count(DIRECT, &state(0, true, NOW - 1), NOW);
+        census.count(COMPUTE, &state(1, false, NOW - 500), NOW);
+        assert_eq!(census, Census { alive: [3, 0, 1], unreset: [2, 0, 1], stale: 1, oldest_frames: 500, reclaimed_so_far: 0 });
+    }
+
+    #[test]
+    fn a_thread_that_went_quiet_loses_its_allocator_and_cannot_use_it_again() {
+        let mut state = State::default();
+        let turn = state.take(true, 10);
+        assert!(!state.reclaim_idle(100), "a list still holds it");
+        state.leases = 0;
+        assert!(!state.reclaim_idle(11), "its thread may still be recording the next list");
+        assert!(state.reclaim_idle(12));
+        assert_ne!(state.turn, turn);
+        assert!(!state.reclaim_idle(12), "it is reset once");
+
+        let next = state.take(true, 12);
+        assert!(!state.let_go(turn), "the first thread must not reset what another one records on");
+        assert!(state.taken);
+        state.leases = 0;
+        assert!(state.let_go(next));
     }
 
     #[test]
@@ -250,12 +360,10 @@ impl Taken {
     /// more lists, and those with no lease out are reset.
     fn let_go(&mut self) {
         for kind in &mut self.by_kind {
-            drain_preserving_capacity(kind, |pooled| {
-                let mut state = lock(&pooled);
-                state.taken = false;
-                if state.leases == 0 {
-                    drop(state);
-                    free(pooled);
+            drain_preserving_capacity(kind, |held| {
+                let reset = lock(&held.pooled).let_go(held.turn);
+                if reset {
+                    free(held.pooled);
                 }
             });
         }
@@ -287,22 +395,19 @@ fn open_with<T>(
                 taken.let_go();
                 taken.frame = frame;
             }
-            let found = taken.by_kind[kind].iter().rev().find(|p| claim(p, frame)).cloned();
+            let found = taken.by_kind[kind].iter().rev().find(|held| claim(held)).map(|held| held.pooled.clone());
             match found {
-                Some(p) => Ok(p),
+                Some(pooled) => Ok(pooled),
                 None => {
-                    let p = take(kind, true)?;
-                    claim(&p, frame);
-                    taken.by_kind[kind].push(p.clone());
-                    Ok(p)
+                    let held = take(kind, true, frame)?;
+                    taken.by_kind[kind].push(held.clone());
+                    Ok(held.pooled)
                 }
             }
         })
         .unwrap_or_else(|_| {
             // The thread is ending: one allocator for this list alone.
-            let p = take(kind, false)?;
-            claim(&p, frame);
-            Ok(p)
+            take(kind, false, frame).map(|held| held.pooled)
         })?;
     let lease = Lease { pooled, recording: AtomicBool::new(true) };
     COUNTS[LISTS].fetch_add(1, Relaxed);
@@ -310,23 +415,20 @@ fn open_with<T>(
     Ok((lease, made))
 }
 
-/// Claims `pooled` for a list to record on, if none is recording on it.
-fn claim(pooled: &Pooled, frame: u64) -> bool {
-    if pooled.recording.load(Relaxed) || pooled.recording.swap(true, Acquire) {
+fn claim(held: &Held) -> bool {
+    let pooled = &held.pooled;
+    if pooled.recording.load(Relaxed) {
         return false;
     }
     let mut state = lock(pooled);
-    state.leases += 1;
-    if state.frame != frame {
-        state.frame = frame;
-        COUNTS[USED].fetch_add(1, Relaxed);
+    if state.turn != held.turn || pooled.recording.swap(true, Acquire) {
+        return false;
     }
+    state.leases += 1;
     true
 }
 
-/// A reset allocator of `kind`, kept or made, taken by a thread (`taken`)
-/// or by one list alone.
-fn take(kind: usize, taken: bool) -> windows::core::Result<Arc<Pooled>> {
+fn take(kind: usize, taken: bool, frame: u64) -> windows::core::Result<Held> {
     let kept = FREE.lock().unwrap_or_else(|e| e.into_inner())[kind].pop();
     let pooled = match kept {
         Some(p) => p,
@@ -338,17 +440,21 @@ fn take(kind: usize, taken: bool) -> windows::core::Result<Arc<Pooled>> {
             // SAFETY: plain object creation.
             let allocator: ID3D12CommandAllocator = unsafe { host.device.CreateCommandAllocator(KINDS[kind]) }?;
             COUNTS[ALIVE].fetch_add(1, Relaxed);
-            Arc::new(Pooled {
+            let made = Arc::new(Pooled {
                 allocator,
                 kind,
                 recording: AtomicBool::new(false),
                 resets: AtomicU32::new(0),
                 state: Mutex::default(),
-            })
+            });
+            MADE.lock().unwrap_or_else(|e| e.into_inner()).push(Arc::downgrade(&made));
+            made
         }
     };
-    lock(&pooled).taken = taken;
-    Ok(pooled)
+    pooled.recording.store(true, Relaxed);
+    let turn = lock(&pooled).take(taken, frame);
+    COUNTS[USED].fetch_add(1, Relaxed);
+    Ok(Held { pooled, turn })
 }
 
 /// Opens the closed list `list`, of `kind`, for recording on one of this
@@ -381,12 +487,13 @@ const LISTS: usize = 2;
 const SKIPPED: usize = 3;
 const ALIVE: usize = 4;
 const RETIRED: usize = 5;
+const RECLAIMED: usize = 6;
 /// Since the last report: allocators a list was opened on in a frame
 /// (counted once a frame each), allocator resets, lists opened on them,
 /// host lists a submission did not send as they held nothing
 /// ([`skipped`]); allocators alive; and, since the start, allocators
 /// released for their age ([`retires`]).
-static COUNTS: [AtomicU64; 6] = [const { AtomicU64::new(0) }; 6];
+static COUNTS: [AtomicU64; 7] = [const { AtomicU64::new(0) }; 7];
 
 /// A submission did not send a host list: it was given back with nothing
 /// recorded since (a title list submitted again with no reset).

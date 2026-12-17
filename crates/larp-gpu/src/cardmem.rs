@@ -49,6 +49,7 @@ use std::time::{Duration, Instant};
 use crate::hostmem::Pool;
 
 pub mod importance;
+pub(crate) mod jump;
 pub(crate) mod placeline;
 
 /// What may be done with a pool's memory when the use nears the target
@@ -141,6 +142,16 @@ impl Figures {
             CARD_OVER_MOST
         } else {
             0
+        }
+    }
+
+    fn overflow_floor(&self, level: u32) -> u32 {
+        if !self.over_budget() {
+            0
+        } else if self.used - self.budget > OVERFLOW {
+            CARD_OVER_MOST
+        } else {
+            level.min(CARD_OVER_MOST)
         }
     }
 
@@ -345,6 +356,7 @@ pub(crate) const MOST_PRESSURE: u32 = 4;
 /// The most the card past its target but within budget asks for (far and middle
 /// bands thinned, the nearest whole).
 const CARD_OVER_MOST: u32 = 2;
+const OVERFLOW: u64 = 150 << 20;
 
 fn over_budget_floor(budget: u64) -> u32 {
     static VALUE: std::sync::LazyLock<Option<String>> =
@@ -502,6 +514,7 @@ pub(crate) fn pressure_tick(frame: u64) {
         return;
     }
     let card = figures();
+    jump::watch(frame, card, crate::allocators::reset_idle());
     // Only this function accesses PRESSURE, always by try_lock. Serialize
     // the sample and elastic step so two ticks cannot consume the same event.
     let Ok(mut g) = PRESSURE.try_lock() else { return };
@@ -512,7 +525,9 @@ pub(crate) fn pressure_tick(frame: u64) {
     // Without a usable budget, keep the pool size and count real refusals.
     let next_budget = pressure_figures(card)
         .and_then(|f| crate::pager::elastic_tick(f.used, texture_heap_room(), f.target(), delta.budget));
-    let card_floor = card.as_ref().filter(|_| !importance::replaces_thinning()).map_or(0, Figures::pressure_floor);
+    let card_floor = card.as_ref().map_or(0, |f| {
+        if importance::replaces_thinning() { f.overflow_floor(p.level) } else { f.pressure_floor() }
+    });
     let pool_milli = if budget == 0 { 0 } else { (u128::from(used) * 1000 / u128::from(budget)) as u64 };
     let shortage = shortage(refused, delta.space, budget, next_budget);
     if let Some(level) = p.step(Sample { refused: shortage, pool_milli, card_floor }) {
@@ -601,6 +616,7 @@ fn summary(level: u32, pool: u64, pool_budget: u64, refused: u64, f: Figures, in
     let (importance_runs, importance_mean_us) = importance::runs_and_mean_micros();
     let (slab_live, slab_kept) = crate::ownedslab::stats();
     let rt = crate::rt::memory();
+    let (indirect_peak, allocators) = jump::take_report();
     #[cfg(windows)]
     let [ram_mb, committed_mb, pc_ram_free_mb, pc_commit_free_mb] = host_memory_mb();
     #[cfg(not(windows))]
@@ -621,6 +637,9 @@ fn summary(level: u32, pool: u64, pool_budget: u64, refused: u64, f: Figures, in
         importance_room_mb = importance::room().map(|room| room >> 20),
         importance_runs,
         importance_mean_us,
+        unnamed_mb = jump::unnamed(f) >> 20,
+        ?indirect_peak,
+        ?allocators,
         card_mb = mb(f.used),
         budget_mb = mb(f.budget),
         target_mb = mb(f.target()),
@@ -1287,6 +1306,19 @@ mod tests {
             assert_eq!(run(&mut p, margin, LOWER_FRAMES * 3), [3, 2]);
             assert_eq!(run(&mut p, CALM, LOWER_FRAMES * 2), [1, 0]);
         }
+    }
+
+    #[test]
+    fn an_overflow_past_the_margin_thins_far_bands_until_the_card_fits() {
+        let budget = 5172 << 20;
+        let floor = |over_mb: i64, level| {
+            let used = (budget as i64 + (over_mb << 20)) as u64;
+            Figures { budget, system: budget, used }.overflow_floor(level)
+        };
+        assert_eq!([floor(-1, 2), floor(0, 2), floor(100, 0), floor(150, 0)], [0; 4]);
+        assert_eq!([floor(151, 0), floor(367, 0), floor(367, 4)], [CARD_OVER_MOST; 3]);
+        assert_eq!([floor(100, 1), floor(100, 2), floor(100, 4)], [1, CARD_OVER_MOST, CARD_OVER_MOST]);
+        assert_eq!(Figures { budget: 0, system: 0, used: GIB }.overflow_floor(2), 0);
     }
 
     #[test]
