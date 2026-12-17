@@ -862,6 +862,11 @@ impl Hosted {
     /// that asks while another makes it waits for that one's). `None`:
     /// the host had no memory for it, and has none at any later ask.
     pub(crate) fn texture(&self, by: Maker) -> Option<&ID3D12Resource> {
+        let made = self.made.get().unwrap_or_else(|| crate::urgent::while_others_wait(|| self.make_once(by)));
+        made.as_ref().map(|(texture, _)| texture)
+    }
+
+    fn make_once(&self, by: Maker) -> &Option<(ID3D12Resource, u64)> {
         self.made
             .get_or_init(|| {
                 // One made early is taken; one being made early is waited
@@ -875,8 +880,6 @@ impl Hosted {
                 }
                 made
             })
-            .as_ref()
-            .map(|(texture, _)| texture)
     }
 
     /// Makes the texture ahead of the drain that needs it (`crate::mips`'s
@@ -887,12 +890,13 @@ impl Hosted {
         if self.made.get().is_some() {
             return MadeEarly::Already;
         }
-        let made = make_early_counted(&self.early, &self.early_state, &UNDRAINED, || self.make_texture(Maker::Thread));
-        if made == MadeEarly::Made {
-            // Into `made`, unless a drain has taken it there already.
-            let _ = self.texture(Maker::Thread);
-        }
-        made
+        crate::urgent::while_others_wait(|| {
+            let made = make_early_counted(&self.early, &self.early_state, &UNDRAINED, || self.make_texture(Maker::Thread));
+            if made == MadeEarly::Made {
+                let _ = self.texture(Maker::Thread);
+            }
+            made
+        })
     }
 
     pub(crate) fn give_early(&self) -> bool {

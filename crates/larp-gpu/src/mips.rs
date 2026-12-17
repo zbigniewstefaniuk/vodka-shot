@@ -663,6 +663,10 @@ fn with_mips<R>(f: impl FnOnce(&mut Mips) -> R) -> R {
     r
 }
 
+fn with_mips_at_once<R>(f: impl FnOnce(&mut Mips) -> R) -> R {
+    crate::urgent::while_others_wait(|| with_mips(f))
+}
+
 fn with_mips_read<R>(f: impl FnOnce(Option<&Mips>) -> R) -> R {
     let g = MIPS.read().unwrap_or_else(|e| e.into_inner());
     f(g.as_ref())
@@ -1293,7 +1297,7 @@ pub fn landed(into: Destination, ok: bool) {
     }
     type Image = Option<(Option<larp_formats::texture::Layout>, u32)>;
     let mut pending = None;
-    let complete = with_mips(|m| {
+    let complete = with_mips_at_once(|m| {
         // The hold keeps the memory, so no other buffer starts at its
         // address: the entry there, if any, is the hold's buffer. None: every
         // byte of it had landed before, all this request's among them.
@@ -1419,7 +1423,7 @@ pub fn landed(into: Destination, ok: bool) {
     // holds it.
     drop(b);
     let mut pending = None;
-    with_mips(|m| {
+    with_mips_at_once(|m| {
         let Ok(r) = record_in(&mut m.slots, handle) else { return };
         // Queued under the handles' lock, before a completion it allows.
         if let Some(upload) = d.upload {
@@ -2217,7 +2221,7 @@ fn confirm_allocations(mut pending: Option<Allocation>) {
         let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let _ = job.hosted.texture(crate::texevents::Maker::Thread);
         })).is_err();
-        pending = with_mips(|m| {
+        pending = with_mips_at_once(|m| {
             let r = record_in(&mut m.slots, job.handle).ok()?;
             if !job.resume(r) {
                 return None;

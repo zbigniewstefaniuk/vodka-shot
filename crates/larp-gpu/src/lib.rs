@@ -99,6 +99,7 @@ pub mod object;
 pub mod overlay;
 mod perf_flags;
 pub mod ui_half;
+mod urgent;
 pub mod pipeline;
 mod primitive;
 pub mod query;
