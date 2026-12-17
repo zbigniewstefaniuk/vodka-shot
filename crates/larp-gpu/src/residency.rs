@@ -248,6 +248,7 @@ fn priority_of(pool: Pool, flags: D3D12_RESOURCE_FLAGS) -> Option<D3D12_RESIDENC
         }
         Pool::Textures if written => Some(ABOVE_NORMAL),
         Pool::Copies => Some(ABOVE_NORMAL),
+        Pool::RetiredAliasPool => Some(D3D12_RESIDENCY_PRIORITY_MINIMUM),
         _ => None,
     }
 }
@@ -289,9 +290,16 @@ mod priority_tests {
 
     #[test]
     fn what_every_frame_needs_leaves_the_card_last() {
-        let order = [D3D12_RESIDENCY_PRIORITY_NORMAL, ABOVE_NORMAL, D3D12_RESIDENCY_PRIORITY_HIGH].map(|p| p.0 as u32);
+        let order = [
+            D3D12_RESIDENCY_PRIORITY_MINIMUM,
+            D3D12_RESIDENCY_PRIORITY_NORMAL,
+            ABOVE_NORMAL,
+            D3D12_RESIDENCY_PRIORITY_HIGH,
+        ]
+        .map(|p| p.0 as u32);
         assert!(order.is_sorted_by(|a, b| a < b));
         let none = D3D12_RESOURCE_FLAG_NONE;
+        assert_eq!(priority_of(Pool::RetiredAliasPool, none), Some(D3D12_RESIDENCY_PRIORITY_MINIMUM));
         for flags in [D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL] {
             assert_eq!(priority_of(Pool::Textures, flags), Some(D3D12_RESIDENCY_PRIORITY_HIGH));
         }
@@ -318,7 +326,7 @@ mod priority_tests {
         let mut heap: Option<ID3D12Heap> = None;
         // SAFETY: plain creation.
         unsafe { device.unwrap().CreateHeap(&desc, &mut heap) }.unwrap();
-        for priority in [ABOVE_NORMAL, D3D12_RESIDENCY_PRIORITY_HIGH] {
+        for priority in [ABOVE_NORMAL, D3D12_RESIDENCY_PRIORITY_HIGH, D3D12_RESIDENCY_PRIORITY_MINIMUM] {
             set_priority(heap.as_ref().unwrap(), priority).unwrap();
         }
     }

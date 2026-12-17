@@ -666,6 +666,7 @@ mod sampler {
             Pool::ReadBack => [0xd6, 0xb2, 0x8a],   // Sand
             Pool::Diagnostics => [0xa8, 0x9f, 0x96],// Warm stone
             Pool::AliasPool => [0xfd, 0xe0, 0x47],  // Bright gold
+            Pool::RetiredAliasPool => [0xa1, 0x62, 0x07],
         }
     }
 

@@ -99,10 +99,11 @@ pub(crate) enum Pool {
     /// (`crate::poolheap`); without sharing those copies are with the
     /// texture objects and the title memory copies.
     AliasPool,
+    RetiredAliasPool,
 }
 
 /// Every pool, in [`Pool`]'s order.
-pub(crate) const POOLS: [Pool; 14] = [
+pub(crate) const POOLS: [Pool; 15] = [
     Pool::Streamed,
     Pool::Textures,
     Pool::Copies,
@@ -117,6 +118,7 @@ pub(crate) const POOLS: [Pool; 14] = [
     Pool::ReadBack,
     Pool::Diagnostics,
     Pool::AliasPool,
+    Pool::RetiredAliasPool,
 ];
 const N: usize = POOLS.len();
 
@@ -138,6 +140,7 @@ impl Pool {
             Pool::ReadBack => "read-backs",
             Pool::Diagnostics => "diagnostics",
             Pool::AliasPool => "alias pool, shared",
+            Pool::RetiredAliasPool => "old alias pool",
         }
     }
 }

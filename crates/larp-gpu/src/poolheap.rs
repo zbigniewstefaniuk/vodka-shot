@@ -154,6 +154,14 @@ struct Layout {
     released: HashSet<u64>,
 }
 
+impl Drop for Layout {
+    fn drop(&mut self) {
+        for heap in &self.heaps {
+            crate::hostmem::heap(crate::hostmem::Pool::RetiredAliasPool, heap);
+        }
+    }
+}
+
 #[derive(Default)]
 struct State {
     /// By address.
@@ -1711,6 +1719,52 @@ mod reset_tests {
         s.release_views(id, vec![43], 15);
         assert!(s.reset.take(17, (35, 35)).is_none());
         assert_eq!(s.reset.take(18, (35, 35)), Some(HashSet::from([43])));
+    }
+
+    #[test]
+    #[ignore = "needs a D3D12 device"]
+    fn a_retired_layout_whose_resource_lives_on_is_counted_apart_until_that_resource_goes() {
+        use crate::hostmem::{Place as Memory, Pool};
+        const BYTES: u64 = 1 << 20;
+        let on_card = |pool: Pool| crate::hostmem::now().pools[pool as usize][Memory::Card as usize];
+        let before = [on_card(Pool::AliasPool), on_card(Pool::RetiredAliasPool)];
+        let counted = || [on_card(Pool::AliasPool) - before[0], on_card(Pool::RetiredAliasPool) - before[1]];
+        let device = &crate::host::host().unwrap().device;
+        let desc = D3D12_HEAP_DESC {
+            SizeInBytes: BYTES,
+            Properties: D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_DEFAULT, ..Default::default() },
+            Flags: D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS,
+            ..Default::default()
+        };
+        let mut heap: Option<ID3D12Heap> = None;
+        // SAFETY: plain creation.
+        unsafe { device.CreateHeap(&desc, &mut heap) }.unwrap();
+        let heap = heap.unwrap();
+        crate::hostmem::heap(Pool::AliasPool, &heap);
+        let mut kept: Option<ID3D12Resource> = None;
+        let shape = buffer_desc(BYTES);
+        // SAFETY: a live heap that the buffer fits whole.
+        unsafe {
+            device.CreatePlacedResource(
+                &heap,
+                0,
+                &shape,
+                windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_STATE_COMMON,
+                None,
+                &mut kept,
+            )
+        }
+        .unwrap();
+        assert!(hold(kept.as_ref().unwrap(), &heap));
+        let mut s = State::default();
+        let mut held = layout(1, 1);
+        held.heaps.push(heap);
+        s.layouts.push(held);
+        assert_eq!(counted(), [BYTES, 0]);
+        s.prune(2, &[], 1, true, &mut Vec::new());
+        assert_eq!(counted(), [0, BYTES]);
+        drop(kept);
+        assert_eq!(counted(), [0, 0]);
     }
 
     #[test]
