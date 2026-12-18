@@ -187,6 +187,8 @@ pub(crate) struct Shadow {
     slot_bytes: u64,
     /// Retains the slot inside its shared 2 MiB arena until final drop (`crate::subbuf`).
     subslot: Option<crate::subbuf::SubSlot>,
+    /// Demand-committed tiled backing for the Strand Hair buffer (`crate::hairtiled`).
+    hair_tiled: Option<crate::hairtiled::HairTiledHandle>,
     pub(crate) place: crate::cardmem::placeline::Mark,
 }
 
@@ -1959,14 +1961,15 @@ impl Drop for Shadow {
         } else if self.fed {
             // Not among the copies of memory the GPU owns.
         } else if self.owned {
+            let accounted = self.vram_bytes();
             OWNED_LIVE[0].fetch_sub(1, Ordering::Relaxed);
-            OWNED_LIVE[1].fetch_sub(self.vram_bytes(), Ordering::Relaxed);
+            OWNED_LIVE[1].fetch_sub(accounted, Ordering::Relaxed);
             if window {
                 OWNED_LIVE[2].fetch_sub(1, Ordering::Relaxed);
             }
             if self.taken {
                 TAKEN_LIVE[0].fetch_sub(1, Ordering::Relaxed);
-                TAKEN_LIVE[1].fetch_sub(self.vram_bytes(), Ordering::Relaxed);
+                TAKEN_LIVE[1].fetch_sub(accounted, Ordering::Relaxed);
             }
         } else if self.card.is_none() && !window && !self.mapped && self.len.next_multiple_of(1 << 16) < CARD_LEAST {
             SMALL[0].fetch_sub(1, Ordering::Relaxed);
@@ -2276,9 +2279,12 @@ impl Shadow {
         self.base_offset
     }
 
-    /// VRAM bytes accounted to this shadow (its `subbuf` slot size, or 64 KiB aligned length).
     fn vram_bytes(&self) -> u64 {
-        if self.slot_bytes != 0 { self.slot_bytes } else { self.len.next_multiple_of(1 << 16) }
+        match () {
+            () if self.hair_tiled.is_some() => 0,
+            () if self.slot_bytes != 0 => self.slot_bytes,
+            () => self.len.next_multiple_of(1 << 16),
+        }
     }
 
     /// The offset of a title address in the copy, if it lies in it.
@@ -2534,6 +2540,7 @@ impl Shadow {
             base_offset: 0,
             slot_bytes: 0,
             subslot: None,
+            hair_tiled: None,
             place: crate::cardmem::placeline::Mark::new(),
         }
     }
@@ -2597,15 +2604,18 @@ impl Shadow {
         let mut subslot = None;
         let mut base_offset = 0u64;
         let mut slot_bytes = 0u64;
+        let mut hair_tiled = None;
         let pooled = if !in_poolheap && taken && readback.is_none() {
-            match crate::subbuf::alloc_taken(len) {
-                Some(alloc) => {
-                    base_offset = alloc.offset;
-                    slot_bytes = alloc.slot_bytes;
-                    subslot = Some(alloc.slot);
-                    Some(alloc.buffer)
-                }
-                None => None,
+            if let Some((buffer, handle)) = crate::hairtiled::try_alloc(start, len) {
+                hair_tiled = Some(handle);
+                Some(buffer)
+            } else if let Some(alloc) = crate::subbuf::alloc_taken(len) {
+                base_offset = alloc.offset;
+                slot_bytes = alloc.slot_bytes;
+                subslot = Some(alloc.slot);
+                Some(alloc.buffer)
+            } else {
+                None
             }
         } else {
             pooled
@@ -2635,6 +2645,7 @@ impl Shadow {
         shadow.base_offset = base_offset;
         shadow.slot_bytes = slot_bytes;
         shadow.subslot = subslot;
+        shadow.hair_tiled = hair_tiled;
         shadow.taken = taken;
         shadow.readback = readback;
         let accounted = shadow.vram_bytes();
