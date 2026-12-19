@@ -1399,7 +1399,9 @@ extern "system" fn ingame_ticking(state: usize) -> usize {
     larp_hle::reflex::tick_begin();
     #[cfg(feature = "diagnostics")]
     larp_gpu::ticks::calling();
+    larp_gpu::titleframe::tick_begins();
     let result = original(state);
+    larp_gpu::titleframe::tick_ends();
     #[cfg(feature = "diagnostics")]
     larp_gpu::ticks::returned();
     larp_hle::reflex::tick_end();
@@ -1417,6 +1419,7 @@ static POST_FRAME_TOKEN: AtomicUsize = AtomicUsize::new(0);
 extern "system" fn frame_token_posting(token: u64) -> u64 {
     // SAFETY: the function as it was.
     let original: extern "system" fn(u64) -> u64 = unsafe { std::mem::transmute(POST_FRAME_TOKEN.load(Ordering::Acquire)) };
+    larp_gpu::titleframe::render_frame_begins();
     larp_hle::reflex::frame_posted(token);
     larp_hle::dlss::render_frame_begins();
     original(token)
