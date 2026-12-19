@@ -198,16 +198,58 @@ struct Mask {
     top: i32,
     width: usize,
     coverage: Vec<u8>,
+    backing: Option<Backing>,
+}
+
+struct Backing {
+    reach: usize,
+    near: Vec<u8>,
+    ring: Vec<u8>,
+}
+
+impl Backing {
+    fn new(coverage: &[u8], width: usize, reach: usize) -> Self {
+        let padded_width = width + 2 * reach;
+        let padded_height = coverage.len() / width + 2 * reach;
+        let mut padded = vec![0; padded_width * padded_height];
+        for (row, source) in coverage.chunks_exact(width).enumerate() {
+            let start = (row + reach) * padded_width + reach;
+            padded[start..start + width].copy_from_slice(source);
+        }
+        let near = dilate(&padded, padded_width, reach.saturating_sub(1));
+        let ring = dilate(&padded, padded_width, reach);
+        Self { reach, near, ring }
+    }
+}
+
+fn dilate(source: &[u8], width: usize, radius: usize) -> Vec<u8> {
+    if radius == 0 {
+        return source.to_vec();
+    }
+    let height = source.len() / width;
+    let mut across = vec![0; source.len()];
+    for (out, row) in across.chunks_exact_mut(width).zip(source.chunks_exact(width)) {
+        for (x, value) in out.iter_mut().enumerate() {
+            *value = row[x.saturating_sub(radius)..(x + radius + 1).min(width)].iter().copied().max().unwrap_or(0);
+        }
+    }
+    let mut out = vec![0; source.len()];
+    for y in 0..height {
+        let rows = y.saturating_sub(radius)..(y + radius + 1).min(height);
+        for x in 0..width {
+            out[y * width + x] = rows.clone().map(|row| across[row * width + x]).max().unwrap_or(0);
+        }
+    }
+    out
 }
 
 impl Mask {
     fn rasterize(key: Key) -> Self {
         let font = key.face.font();
-        // ab_glyph's scale is ascent minus descent, not the em size.
         let scale = f32::from_bits(key.size_bits) * font.height_unscaled() / EM;
         let glyph = key.glyph.with_scale_and_position(scale, point(f32::from(key.quarter) * 0.25, 0.0));
         let Some(outline) = font.outline_glyph(glyph) else {
-            return Self::default(); // Spaces.
+            return Self::default();
         };
         let bounds = outline.px_bounds();
         let width = bounds.width() as usize;
@@ -215,22 +257,15 @@ impl Mask {
         outline.draw(|x, y, alpha| {
             coverage[y as usize * width + x as usize] = (alpha * 255.0).round() as u8;
         });
-        Self { left: bounds.min.x as i32, top: bounds.min.y as i32, width, coverage }
+        Self { left: bounds.min.x as i32, top: bounds.min.y as i32, width, coverage, backing: None }
     }
 
-    fn paint(&self, canvas: &mut Canvas, x: i32, y: i32, colour: Rgb) {
+    fn paint(&mut self, canvas: &mut Canvas, x: i32, y: i32, colour: Rgb) {
         if self.width == 0 {
             return;
         }
         if canvas.translucent() {
-            for (dy, row) in self.coverage.chunks_exact(self.width).enumerate() {
-                let row_y = y.saturating_add(self.top + dy as i32);
-                for (dx, &alpha) in row.iter().enumerate() {
-                    if alpha != 0 {
-                        canvas.back_glyph(x + self.left + dx as i32, row_y, alpha);
-                    }
-                }
-            }
+            self.back(canvas, x, y);
         }
         for (dy, row) in self.coverage.chunks_exact(self.width).enumerate() {
             let row_y = y.saturating_add(self.top + dy as i32);
@@ -241,10 +276,28 @@ impl Mask {
             }
         }
     }
+
+    fn back(&mut self, canvas: &mut Canvas, x: i32, y: i32) {
+        let reach = canvas.backing_reach();
+        if self.backing.as_ref().is_none_or(|backing| backing.reach != reach) {
+            self.backing = Some(Backing::new(&self.coverage, self.width, reach));
+        }
+        let Some(backing) = &self.backing else { return };
+        let padded_width = self.width + 2 * reach;
+        let left = x.saturating_add(self.left - reach as i32);
+        let top = y.saturating_add(self.top - reach as i32);
+        let rows = backing.near.chunks_exact(padded_width).zip(backing.ring.chunks_exact(padded_width));
+        for (dy, (near, ring)) in rows.enumerate() {
+            let row_y = top.saturating_add(dy as i32);
+            for (dx, (&near, &ring)) in near.iter().zip(ring).enumerate() {
+                if ring != 0 {
+                    canvas.raise(left.saturating_add(dx as i32), row_y, near, ring);
+                }
+            }
+        }
+    }
 }
 
-// The drawing worker reuses masks across panels and colours. Bound both
-// memory at high resolutions and the number of tiny masks after resizes.
 #[derive(Default)]
 struct Cache {
     masks: HashMap<Key, Mask>,
@@ -254,11 +307,11 @@ struct Cache {
 
 impl Cache {
     fn paint(&mut self, key: Key, canvas: &mut Canvas, x: i32, y: i32, colour: Rgb) {
-        if let Some(mask) = self.masks.get(&key) {
+        if let Some(mask) = self.masks.get_mut(&key) {
             mask.paint(canvas, x, y, colour);
             return;
         }
-        let mask = Mask::rasterize(key);
+        let mut mask = Mask::rasterize(key);
         mask.paint(canvas, x, y, colour);
         while self.order.len() >= 4096 || self.bytes + mask.coverage.len() > 4 * 1024 * 1024 {
             let Some(old) = self.order.pop_front() else { return };
@@ -326,6 +379,34 @@ mod tests {
     const FACES: [Face; 6] = [Regular, SemiBold, Bold, Heading, ItalicBold, ItalicBlack];
     const BODY: TextStyle = TextStyle::new(Regular, 14.5);
     const WHITE: Rgb = Rgb([255; 3]);
+
+    #[test]
+    fn dilation_takes_the_largest_coverage_within_the_reach() {
+        let width = 7;
+        let source: Vec<u8> = (0..63).map(|i| (i * 37 % 11 * 23) as u8).collect();
+        for radius in 0..3 {
+            let got = dilate(&source, width, radius);
+            for y in 0..9 {
+                for x in 0..width {
+                    let expected = (0..9usize).flat_map(|row| (0..width).map(move |column| (column, row)))
+                        .filter(|&(column, row)| column.abs_diff(x) <= radius && row.abs_diff(y) <= radius)
+                        .map(|(column, row)| source[row * width + column]).max().unwrap();
+                    assert_eq!(got[y * width + x], expected, "{radius} at ({x}, {y})");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn backing_pads_the_glyph_by_its_reach_on_every_side() {
+        let backing = Backing::new(&[0, 200], 2, 2);
+        assert_eq!((backing.near.len(), backing.ring.len()), (6 * 5, 6 * 5));
+        let at = |map: &[u8], x: usize, y: usize| map[y * 6 + x];
+        assert_eq!(at(&backing.ring, 5, 4), 200);
+        assert_eq!(at(&backing.ring, 0, 0), 0);
+        assert_eq!(at(&backing.near, 4, 3), 200);
+        assert_eq!(at(&backing.near, 5, 4), 0);
+    }
 
     #[test]
     fn numbers_stay_put_and_letters_kern() {

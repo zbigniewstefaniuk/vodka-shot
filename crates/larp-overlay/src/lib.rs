@@ -37,6 +37,12 @@ pub fn count(value: u64) -> String {
     digits
 }
 
+const MIB: u64 = 1 << 20;
+
+pub fn megabytes(bytes: u64) -> String {
+    count(bytes.saturating_add(MIB / 2) / MIB)
+}
+
 /// What holds the frame rate back, in words, and what helps.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Limiter {
@@ -72,4 +78,5 @@ pub struct Vram {
 pub struct Pool {
     pub name: String,
     pub bytes: u64,
+    pub colour: Rgb,
 }

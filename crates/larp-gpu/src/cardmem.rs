@@ -288,7 +288,11 @@ pub fn texture_drop() -> u32 {
 /// (LarpCity PR #5691.)
 pub fn band_drop(band: u32) -> u32 {
     BAND_CALLS.fetch_add(1, Relaxed);
-    texture_drop().max(adaptive_drop(PRESSURE_LEVEL.load(Relaxed) as u32, band))
+    levels_below(PRESSURE_LEVEL.load(Relaxed) as u32, band)
+}
+
+pub(crate) fn levels_below(level: u32, band: u32) -> u32 {
+    texture_drop().max(adaptive_drop(level, band))
 }
 
 /// Bands chosen since the start, for the pressure's periodic line.

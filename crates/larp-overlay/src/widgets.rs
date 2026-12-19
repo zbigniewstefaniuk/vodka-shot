@@ -438,7 +438,7 @@ mod tests {
         let theme = Theme::EMBER;
         let mut canvas = Canvas::new(Size::new(120.0, 20.0), 1.0, theme.panel);
         let bar = Rect::new(10.0, 6.0, 100.0, 8.0);
-        let pool = Pool { name: String::new(), bytes: u64::MAX };
+        let pool = Pool { name: String::new(), bytes: u64::MAX, colour: Rgb::default() };
         let vram = Vram { budget: u64::MAX, pools: vec![pool; 2], ..Vram::default() };
         vram_bar(&mut canvas, &theme, bar, &vram);
         let picture = canvas.finish(0.0);

@@ -2,9 +2,9 @@
 //! Run `cargo run -p larp-overlay --example preview -- ember 1.25 output`.
 //! A theme may also be a full launcher theme string. The same scale applies to every view.
 
-use larp_overlay::perf::{Cpu, FrameGeneration, FrameWarp, Full, Lows, Pipelines};
+use larp_overlay::perf::{Cpu, FrameGeneration, FrameWarp, Full, Lows, Pipelines, StreamPool, Textures, Thread};
 use larp_overlay::settings::{Control, Info, Row, Setting, Status, Tag};
-use larp_overlay::{KeyHint, Limiter, Notice, PerfView, Picture, Pool, SettingsView, Theme, Vram};
+use larp_overlay::{KeyHint, Limiter, Notice, PerfView, Picture, Pool, Rgb, SettingsView, Theme, Vram};
 use std::error::Error;
 use std::fs::{self, File};
 use std::io::{self, Write};
@@ -115,11 +115,18 @@ fn main() -> Result<(), Box<dyn Error>> {
     perf.frame_generation = Some(FrameGeneration { backend: "DLSS".into(), ratio: 2.0, fps: 124.0 });
     full.vram = Some(vram());
     perf.limiter = Some(Limiter { tip: Some("Lower the upscaling mode".into()), ..limiter() });
-    full.cpu = Some(Cpu { own: 46.0, pc: 93.0, busiest_thread: Some(71.0) });
+    full.cpu = Some(cpu(93.0, 71.0));
     full.copied_mb = Some(18.4);
     full.shared = Some((mb(480), mb(16_384)));
     full.frame_warp = Some(FrameWarp::Active { input_age_ms: 4.7, gpu_ms: 0.8, degrees: 1.2 });
     full.pipelines = Pipelines { ready: 18_204, making: 4, queued: 37 };
+    full.textures = Some(Textures {
+        pressure: 2,
+        most_pressure: 4,
+        thinned_far_to_near: [2, 1, 1, 0],
+        detail_drop: 0,
+        pool: Some(StreamPool { used: mb(1712), budget: mb(1800), refused_per_second: Some(1234.0) }),
+    });
     perf.full = Some(Box::new(full));
     save("f9-everything", perf.draw(&theme, scale))?;
 
@@ -180,7 +187,7 @@ fn vram() -> Vram {
     let pools: Vec<_> = [
         ("Streamed", 2662), ("Textures", 1536), ("Geometry", 922),
         ("Ray tracing", 717), ("Copies", 410), ("Other", 307),
-    ].into_iter().map(|(name, size)| Pool { name: name.into(), bytes: mb(size) }).collect();
+    ].into_iter().zip(COLOURS).map(|((name, size), colour)| Pool { name: name.into(), bytes: mb(size), colour: Rgb::hex(colour) }).collect();
     Vram { used: pools.iter().map(|p| p.bytes).sum(), target: Some(mb(7373)), budget: mb(8192), pools }
 }
 
@@ -203,14 +210,25 @@ fn frames(count: usize, spikes: &[(usize, &[f32])]) -> Vec<f32> {
     frames
 }
 
+const COLOURS: [u32; 6] = [0xf97316, 0xfbbf24, 0xf87171, 0xc084fc, 0xf472b6, 0xa89f96];
+
+fn cpu(pc: f32, busiest: f32) -> Cpu {
+    Cpu {
+        own: 46.0,
+        pc,
+        cores: vec![pc, pc - 4.0, pc - 9.0, pc - 15.0, pc - 22.0, pc - 30.0],
+        threads: vec![Thread { name: "MainThread".into(), percent: busiest }],
+    }
+}
+
 fn full() -> Full {
     let pools: Vec<_> = [
         ("Streamed", 2458), ("Textures", 1536), ("Ray tracing", 1126),
         ("Geometry", 717), ("Frame gen", 410), ("Other", 307),
-    ].into_iter().map(|(name, size)| Pool { name: name.into(), bytes: mb(size) }).collect();
+    ].into_iter().zip(COLOURS).map(|((name, size), colour)| Pool { name: name.into(), bytes: mb(size), colour: Rgb::hex(colour) }).collect();
     Full {
-        gpu_percent: Some(97.0),
-        cpu: Some(Cpu { own: 46.0, pc: 52.0, busiest_thread: Some(71.0) }),
+        queue_busy: Some(97.0),
+        cpu: Some(cpu(52.0, 71.0)),
         ram: mb(11469),
         ram_total: mb(32768),
         vram: Some(Vram { used: pools.iter().map(|p| p.bytes).sum(), target: None, budget: mb(7373), pools }),

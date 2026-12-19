@@ -166,7 +166,7 @@ pub struct Usage {
 
 impl Usage {
     fn figure(self) -> String {
-        format!("{:.1} of {:.1} GB", gb(self.used), gb(self.budget))
+        format!("{} of {} MB", larp_overlay::megabytes(self.used), larp_overlay::megabytes(self.budget))
     }
 
     fn from_group([budget, used]: [u64; 2]) -> Option<Self> {
@@ -578,7 +578,7 @@ impl Diagnosis {
             Self::VramFull { usage, fix } => ("VRAM is full".into(), usage.map(Usage::figure), fix.advice()),
             Self::LowMemory { left, shared } => {
                 let what = if shared { "Shared GPU memory is low" } else { "System memory is low" };
-                (what.into(), Some(format!("{:.1} GB left", gb(left))), "Close background apps")
+                (what.into(), Some(format!("{} MB left", larp_overlay::megabytes(left))), "Close background apps")
             }
             Self::CompilingShaders { left } => (
                 "Preparing shaders".into(),
@@ -820,7 +820,7 @@ impl Cause {
                 (headline, detail)
             }
             Self::LowCommit { left } => (
-                format!("System memory is low, {:.1} GB left", gb(left)),
+                format!("System memory is low, {} MB left", larp_overlay::megabytes(left)),
                 "The game may stutter or crash. Close background apps or free up disk space.".into(),
             ),
             Self::SharedFull { usage } => (
@@ -1474,7 +1474,7 @@ mod tests {
         }
         assert_eq!(alerts.shown, Some(AlertKind::Memory));
         let said = alerts.banner(Mode::Auto, &diagnose(&low)).unwrap();
-        assert!(matches!(&said, Notice::Warning { headline, .. } if headline.contains("1.4 GB left")));
+        assert!(matches!(&said, Notice::Warning { headline, .. } if headline.contains("1,434 MB left")));
         // Solved: while the alert clears it says the same, never something
         // made of the healthy sample's figures.
         let fine = healthy();
@@ -1492,7 +1492,7 @@ mod tests {
         }
         alerts.step(t0 + TICK * 11, conditions(&lower), Mode::Auto);
         let banner = alerts.banner(Mode::Auto, &diagnose(&lower)).unwrap();
-        assert!(matches!(banner, Notice::Warning { headline, .. } if headline.contains("0.5 GB left")));
+        assert!(matches!(banner, Notice::Warning { headline, .. } if headline.contains("512 MB left")));
     }
 
     #[test]
@@ -1651,7 +1651,7 @@ mod tests {
         assert_eq!(alerts.step(t0 + TICK * 20, conditions(&full), Mode::Always), Some(AlertKind::Vram));
         let banner = alerts.banner(Mode::Always, &diagnose(&full)).unwrap();
         let Notice::Warning { headline, detail, keys } = banner else { panic!("expected a warning") };
-        assert_eq!(headline, "VRAM nearly full, 9.0 of 15.0 GB");
+        assert_eq!(headline, "VRAM nearly full, 9,216 of 15,360 MB");
         assert_eq!(
             detail,
             "FPS drops, stutters and blurry textures are likely. Lower the texture quality or upscaling mode."
@@ -1728,7 +1728,7 @@ mod tests {
             assert!(text.chars().any(|ch| ch.is_ascii_lowercase()), "{text:?}");
             for word in text.split(|c: char| !c.is_ascii_alphabetic()).filter(|word| word.len() > 1) {
                 assert!(
-                    matches!(word, "CPU" | "GPU" | "VRAM" | "FPS" | "GB") || word != word.to_ascii_uppercase(),
+                    matches!(word, "CPU" | "GPU" | "VRAM" | "FPS" | "GB" | "MB") || word != word.to_ascii_uppercase(),
                     "{text}"
                 );
             }

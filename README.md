@@ -77,7 +77,7 @@ To watch the opening videos, turn off **Settings → Game → Skip intro videos*
 
 ### In-game settings and performance
 
-- **F9** cycles through the compact overlay, the full overlay and off. Both show the running VODKA version, FPS and frame time. The full view plots the last 120 frames and marks hitches with a dot and their duration.
+- **F9** cycles through the compact overlay, the full overlay and off. Both show the running VODKA version, FPS, frame time and the last 12 seconds of frame times, with hitches marked. The full view adds the 1% and 0.1% lows, the load of each processor and the three busiest threads, the card's memory by pool in MB, texture streaming pressure and the title's streaming pool, and the PC's memory. It updates twice a second.
 - **F10** opens **Graphics**, **Display**, **Controls**, **Key bindings** and **Advanced**. Click a tab, scroll the list and drag sliders, or use Tab and the arrow keys. On a controller, use the shoulder buttons and D-pad. The info panel shows when each change takes effect. Set the resolution in the launcher before starting the game.
 - To restore one setting, choose **Reset to default**, press Delete or use X on a controller. An orange dot marks a saved value that differs from the default.
 

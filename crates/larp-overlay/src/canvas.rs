@@ -7,6 +7,8 @@ use std::ops::Range;
 
 /// How far the launcher's slabs lean: `skewX(-12deg)`.
 pub const SLANT: f32 = 0.212_556_56;
+const BACKING_LEAST: f32 = 1.0;
+const BACKING_MOST: f32 = 4.0;
 
 /// A panel drawn: `width` x `height` pixels, rows top to bottom.
 #[derive(Debug, Clone, PartialEq)]
@@ -131,34 +133,30 @@ impl Canvas {
         }
     }
 
-    /// Keep one design unit (at least one pixel) of the local surface
-    /// behind glyph edges. A fractional outer ring follows panel zoom.
-    /// Raising alpha without changing straight RGB protects both dark ink
-    /// on Paper and light ink on dark panels over a contrasting scene.
-    pub(crate) fn back_glyph(&mut self, x: i32, y: i32, coverage: u8) {
-        let radius = self.scale.clamp(1.0, 4.0);
-        let reach = radius.ceil() as i32;
-        let gain = ((255 - u16::from(self.opacity)) * u16::from(coverage) / 255) as u8;
-        let inner = self.opacity + gain;
-        let outer = self.opacity + (f32::from(gain) * (radius - (reach - 1) as f32)).round() as u8;
-        let left = x.saturating_sub(reach).max(self.columns.start);
-        let right = x.saturating_add(reach + 1).min(self.columns.end);
-        let top = y.saturating_sub(reach).max(self.rows.start);
-        let bottom = y.saturating_add(reach + 1).min(self.rows.end);
-        for row in top..bottom {
-            for col in left..right {
-                let edge = row.abs_diff(y) == reach as u32 || col.abs_diff(x) == reach as u32;
-                let target = if edge { outer } else { inner };
-                let i = row as usize * self.width as usize + col as usize;
-                let old = self.alpha[i];
-                if old < target {
-                    let old = u16::from(old);
-                    self.pixels[i] = self.pixels[i].map(|v| {
-                        ((u16::from(v) * u16::from(target) + old / 2) / old) as u8
-                    });
-                    self.alpha[i] = target;
-                }
-            }
+    fn backing_radius(&self) -> f32 {
+        self.scale.clamp(BACKING_LEAST, BACKING_MOST)
+    }
+
+    pub(crate) fn backing_reach(&self) -> usize {
+        self.backing_radius().ceil() as usize
+    }
+
+    pub(crate) fn raise(&mut self, x: i32, y: i32, near: u8, ring: u8) {
+        if !(self.columns.contains(&x) && self.rows.contains(&y)) {
+            return;
+        }
+        let radius = self.backing_radius();
+        let ring_share = radius - (radius.ceil() - 1.0);
+        let gain = |coverage: u8| ((255 - u16::from(self.opacity)) * u16::from(coverage) / 255) as u8;
+        let inner = self.opacity + gain(near);
+        let outer = self.opacity + (f32::from(gain(ring)) * ring_share).round() as u8;
+        let target = inner.max(outer);
+        let i = y as usize * self.width as usize + x as usize;
+        let old = self.alpha[i];
+        if old < target {
+            let old = u16::from(old);
+            self.pixels[i] = self.pixels[i].map(|v| ((u16::from(v) * u16::from(target) + old / 2) / old) as u8);
+            self.alpha[i] = target;
         }
     }
 
@@ -467,8 +465,15 @@ mod tests {
         for (scale, second) in [(0.96, 102), (1.0, 102), (1.28, 145), (1.92, 243), (2.0, 255)] {
             for bg in [Rgb::hex(0x0a141e), Rgb::hex(0xfaf5f0)] {
                 let mut c = Canvas::panel(Size::new(20.0, 20.0), scale, bg, 40);
-                c.back_glyph(8, 8, 255);
-                c.back_glyph(8, 8, 128);
+                let reach = c.backing_reach() as i32;
+                for coverage in [255, 128] {
+                    for y in 8 - reach..=8 + reach {
+                        for x in 8 - reach..=8 + reach {
+                            let near = if (x - 8).abs().max((y - 8).abs()) < reach { coverage } else { 0 };
+                            c.raise(x, y, near, coverage);
+                        }
+                    }
+                }
                 let at = |x, y| y * c.width as usize + x;
                 for (dx, alpha) in [(0, 255), (1, 255), (2, second), (3, 102)] {
                     for i in [at(8 + dx, 8), at(8, 8 - dx)] {
