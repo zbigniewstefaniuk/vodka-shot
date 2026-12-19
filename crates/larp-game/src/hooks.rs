@@ -1311,7 +1311,13 @@ pub struct Hooks {
     /// The aim and speed vignette's two blocks (`apps/larp` `hooks.rs` `aim_vignette`).
     pub aim_vignette: Option<AimVignette>,
     pub population: Option<Population>,
+    pub scene_queue: Option<larp_loader::Moved>,
 }
+
+const SCENE_QUEUE_ENTRY_BYTES: u32 = 0x20;
+const SCENE_QUEUE_TITLE_ENTRIES: u32 = 47_500;
+const SCENE_QUEUE_ROOM_ENTRIES: u32 = 4 << 20;
+const SCENE_QUEUE_FROM_POOL: i32 = 0x1_57D0;
 
 const HOOKS: &[Hooks] = &[Hooks {
     blake3: "b99f876b74d4a77f03af5f878223b27bd647b5c35a79d5decd9f716504239e93",
@@ -2228,6 +2234,34 @@ const HOOKS: &[Hooks] = &[Hooks {
             entry: &[0xC5, 0xFA, 0x10, 0x05, 0x78, 0x16, 0x55, 0x05],
             rip_relative: &[4],
         },
+    }),
+    scene_queue: Some(larp_loader::Moved {
+        rva: 0x940_BFF0,
+        len: SCENE_QUEUE_TITLE_ENTRIES * SCENE_QUEUE_ENTRY_BYTES,
+        room: SCENE_QUEUE_ROOM_ENTRIES * SCENE_QUEUE_ENTRY_BYTES,
+        sites: 30,
+        extra: &[],
+        fields: &[
+            (0x10E_0D36, SCENE_QUEUE_FROM_POOL),
+            (0x10E_0D3E, SCENE_QUEUE_FROM_POOL),
+            (0x25F_5512, SCENE_QUEUE_FROM_POOL),
+            (0x25F_551A, SCENE_QUEUE_FROM_POOL),
+            (0x3D7_5901, SCENE_QUEUE_FROM_POOL),
+            (0x3D7_7276, SCENE_QUEUE_FROM_POOL),
+            (0x547_C0BF, SCENE_QUEUE_FROM_POOL),
+            (0x220_117E, SCENE_QUEUE_FROM_POOL + 0x18),
+            (0x266_B929, SCENE_QUEUE_FROM_POOL + 0x18),
+            (0x547_BFF7, SCENE_QUEUE_FROM_POOL + 0xC),
+        ],
+        subtracting: &[
+            (0x266_B8B4, -SCENE_QUEUE_FROM_POOL),
+            (0x3D7_71DB, -SCENE_QUEUE_FROM_POOL),
+            (0x220_0F32, -SCENE_QUEUE_FROM_POOL),
+            (0x3D7_58C0, -SCENE_QUEUE_FROM_POOL),
+            (0x3D7_58ED, -SCENE_QUEUE_FROM_POOL),
+            (0x546_C607, -SCENE_QUEUE_FROM_POOL),
+            (0x547_BF87, -SCENE_QUEUE_FROM_POOL),
+        ],
     }),
 }];
 
