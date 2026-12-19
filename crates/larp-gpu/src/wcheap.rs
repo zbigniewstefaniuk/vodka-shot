@@ -674,16 +674,15 @@ pub fn locked(lock: Lock) {
     if lock.mode == 1 {
         if let Some(resource) = lock.resource
             && is_taken(&resource)
+            && READ_LOCKS_TAKEN.fetch_add(1, Relaxed) == 0
         {
-            if READ_LOCKS_TAKEN.fetch_add(1, Relaxed) == 0 {
-                tracing::warn!(
-                    memory = format_args!("{:#x}", resource.memory),
-                    len = resource.len,
-                    bind = format_args!("{:#x}", resource.bind),
-                    "a read lock on a buffer the GPU owns: the title reads GPU output that \
-                     title memory does not hold (said once; counted)"
-                );
-            }
+            tracing::warn!(
+                memory = format_args!("{:#x}", resource.memory),
+                len = resource.len,
+                bind = format_args!("{:#x}", resource.bind),
+                "a read lock on a buffer the GPU owns: the title reads GPU output that \
+                 title memory does not hold (said once; counted)"
+            );
         }
         return;
     }
@@ -1431,7 +1430,7 @@ fn report_taken(frames: f64, w: &[u64; counts::N]) {
         .map(|(&m, b)| (m, b.len, b.bind, b.lock_uploads, crate::writers::chain_text(&b.chain)))
         .collect();
     if !top.is_empty() {
-        top.sort_by(|a, b| b.3.cmp(&a.3));
+        top.sort_by_key(|a| std::cmp::Reverse(a.3));
         let total = top.len();
         top.truncate(10);
         let rows: Vec<String> = top

@@ -5772,7 +5772,6 @@ impl HeapScatter {
 /// card's memory off (`make_card_work`).
 /// shortcut: the final mixing is not one-to-one, so a change in one thread's
 /// steps changes its hash before that mixing, not certainly after it.
-
 pub(crate) const CARD_COMPARE_WIDE: &str = r#"
 cbuffer Span : register(b0) {
     uint first;
@@ -7394,18 +7393,18 @@ static READ_FIRST: [std::sync::atomic::AtomicU64; 8] = [const { std::sync::atomi
 /// block.
 #[cfg(feature = "diagnostics")]
 fn read_first(step: &Step, written: &[(usize, usize)], by_copy: &[(usize, usize, usize)]) {
-    let (kind, from, len) = match step {
-        &Step::Fill(_, src, len, _) => {
+    let (kind, from, len) = match *step {
+        Step::Fill(_, src, len, _) => {
             let only = crate::shadow::find(src as u64, len as u64).is_some_and(|c| {
                 let owner = std::sync::Arc::as_ptr(&c) as usize;
                 by_copy.iter().filter(|&&(_, a, b)| a < src + len && src < b).all(|&(o, _, _)| o == owner)
             });
             (if only { 0 } else { 1 }, src, len)
         }
-        &Step::Copy(_, src, len, _) => (2, src, len),
-        &Step::HostRead(src, len, _) => (3, src, len),
-        &Step::Refresh(_, at, len, _) => (4, at, len),
-        &Step::Exact(_, at, len, _) => (4, at, len),
+        Step::Copy(_, src, len, _) => (2, src, len),
+        Step::HostRead(src, len, _) => (3, src, len),
+        Step::Refresh(_, at, len, _) => (4, at, len),
+        Step::Exact(_, at, len, _) => (4, at, len),
         _ => (5, 0, 0),
     };
     READ_FIRST[kind].fetch_add(1, Ordering::Relaxed);
@@ -8563,8 +8562,14 @@ fn avrt_fns() -> Option<&'static AvrtFns> {
             let set_sym = GetProcAddress(module, s!("AvSetMmThreadCharacteristicsW"))?;
             let revert_sym = GetProcAddress(module, s!("AvRevertMmThreadCharacteristics"))?;
             Some(AvrtFns {
-                set: std::mem::transmute::<_, AvSetMmThreadCharacteristicsWFn>(set_sym),
-                revert: std::mem::transmute::<_, AvRevertMmThreadCharacteristicsFn>(revert_sym),
+                set: std::mem::transmute::<
+                    unsafe extern "system" fn() -> isize,
+                    AvSetMmThreadCharacteristicsWFn,
+                >(set_sym),
+                revert: std::mem::transmute::<
+                    unsafe extern "system" fn() -> isize,
+                    AvRevertMmThreadCharacteristicsFn,
+                >(revert_sym),
             })
         }
     })
@@ -8595,9 +8600,11 @@ impl Drop for MmcssGuard {
 /// MMCSS `"Games"` registration.
 fn boost_mmcss_games() -> MmcssGuard {
     static USE_MMCSS: OnceLock<bool> = OnceLock::new();
-    let use_mmcss = *USE_MMCSS.get_or_init(|| match std::env::var("LARP_MMCSS_RELAY").ok().as_deref().map(str::trim) {
-        Some("1" | "on" | "true" | "ON" | "TRUE") => true,
-        _ => false,
+    let use_mmcss = *USE_MMCSS.get_or_init(|| {
+        matches!(
+            std::env::var("LARP_MMCSS_RELAY").ok().as_deref().map(str::trim),
+            Some("1" | "on" | "true" | "ON" | "TRUE")
+        )
     });
     use windows::Win32::System::Threading::{
         GetCurrentThread, GetThreadPriority, SetThreadPriority, THREAD_PRIORITY_ABOVE_NORMAL,
@@ -10727,7 +10734,7 @@ impl Host {
         let handles: Vec<u64> = shows.iter().map(|(handle, _)| *handle).collect();
         // Publish the card reads only after ExecuteCommandLists, including
         // when this prelude is coalesced with a later graphics submission.
-        if let Some(batch) = coalesce.as_deref_mut() {
+        if let Some(batch) = coalesce {
             batch.mips_sent.extend_from_slice(&handles);
         } else {
             crate::mips::sent(&handles);
@@ -13545,7 +13552,7 @@ impl Host {
                         let on_slow = || {
                             #[cfg(feature = "diagnostics")]
                             {
-                                let held = if timing() { &runs[i..=i] } else { &runs[..] };
+                                let held = if timing() { &runs[i..=i] } else { runs };
                                 tracing::warn!(lists = held.len(), submission = this_submission, "host submission: not finished after 5 s; its lists follow");
                                 for (n, run) in held.iter().enumerate() {
                                     let pipelines = run.pipelines.lock().unwrap_or_else(|e| e.into_inner()).clone();
@@ -14590,7 +14597,6 @@ impl HostList {
     }
 
     #[inline(always)]
-    #[allow(dead_code)] // Consumed by the static RT parameter mask.
     pub(crate) fn rt_write_epoch(&self) -> u64 {
         self.rt_write_epoch.load(Ordering::Relaxed)
     }
@@ -18027,10 +18033,10 @@ impl Host {
             if let Some(ref w) = sl_warped {
                 copy.hold(Box::new(w.clone()));
             }
-            if xefg {
-                if let Some(inputs) = crate::xefg::tag(list, texture, D3D12_RESOURCE_STATE_COPY_SOURCE, [width, height]) {
-                    copy.hold(Box::new(inputs));
-                }
+            if xefg
+                && let Some(inputs) = crate::xefg::tag(list, texture, D3D12_RESOURCE_STATE_COPY_SOURCE, [width, height])
+            {
+                copy.hold(Box::new(inputs));
             }
             if drawn {
                 to(&mut state, D3D12_RESOURCE_STATE_RENDER_TARGET);
@@ -18149,10 +18155,10 @@ impl Host {
             let plain = factory.clone();
             // Intel's XeSS frame generation swap chain when requested (`LARP_XESS_FG=2..4`);
             // otherwise Streamline's factory proxy, else our plain swap chain.
-            if !crate::xefg::on() {
-                if let Some(proxy) = crate::streamline::upgrade_factory(&factory) {
-                    factory = proxy;
-                }
+            if !crate::xefg::on()
+                && let Some(proxy) = crate::streamline::upgrade_factory(&factory)
+            {
+                factory = proxy;
             }
             // Presents that the screen's refresh does not hold, where the
             // system has them ([`TEARING`]).
@@ -19554,10 +19560,10 @@ fn startup_borderless(asked: u8, env_mode: Option<&str>) -> bool {
     match asked {
         ASKED_WINDOWED => false,
         ASKED_BORDERLESS => true,
-        _ => match env_mode.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
-            Some("windowed" | "window" | "0") => false,
-            _ => true,
-        },
+        _ => !matches!(
+            env_mode.map(|s| s.trim().to_ascii_lowercase()).as_deref(),
+            Some("windowed" | "window" | "0")
+        ),
     }
 }
 
@@ -21753,9 +21759,9 @@ mod removal_report_tests {
         assert!(!empty.readable);
         assert_eq!(CARD_CONST_FIRST, 256 << 10);
         assert_eq!(CARD_CONST_FULL, 1 << 20);
-        assert!(CARD_CONST_SPARE_MOST <= 48 << 20);
+        const { assert!(CARD_CONST_SPARE_MOST <= 48 << 20) }
         assert_eq!(CARD_CONST_SPARE_MOST, 32 << 20);
-        assert!(SPARE_MOST <= 96 << 20);
+        const { assert!(SPARE_MOST <= 96 << 20) }
 
         let mut pool: CardConstPool<u32> = CardConstPool::new();
         assert_eq!(pool.bytes, 0);
