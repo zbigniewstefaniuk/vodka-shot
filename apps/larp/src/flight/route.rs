@@ -213,8 +213,9 @@ mod tests {
 
     #[test]
     fn the_route_identity_ignores_how_lines_end() {
-        let crlf = CITYSWEEP.replace('\n', "\r\n");
-        assert_eq!(identity(CITYSWEEP), identity(&crlf));
+        let lf = CITYSWEEP.replace("\r\n", "\n");
+        let crlf = lf.replace('\n', "\r\n");
+        assert_eq!(identity(&lf), identity(&crlf));
         assert_ne!(identity(CITYSWEEP), identity(SMALL));
         assert_eq!(identity(CITYSWEEP).len(), 64);
     }
