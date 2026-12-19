@@ -277,6 +277,8 @@ const RUNTIME_ONLY: &[&str] = &[
     "LARP_RT_SLAB_HEAPS",
     "LARP_SUBBUF",
     "LARP_HAIR_TILED",
+    "LARP_GEOMETRY_CHUNK_KB",
+    "LARP_RT_POSITIONS_CHUNK_KB",
 ];
 /// Nor do those with these prefixes.
 const RUNTIME_ONLY_PREFIXES: [&str; 3] = ["LARP_PRELOAD_", "LARP_LOG_", "LARP_FRAME_WARP"];
@@ -1049,7 +1051,7 @@ mod tests {
             "LARP_P11_SPLIT", "LARP_RT_PHASE_BOOST",
             "LARP_SEND_AS_PREPARED", "LARP_SEND_AS_PREPARED_PARTS", "LARP_SEND_AS_PREPARED_MIN_WEIGHT",
             "LARP_SEND_AS_PREPARED_MAX_INFLIGHT",
-            "LARP_SUBBUF",
+            "LARP_SUBBUF", "LARP_GEOMETRY_CHUNK_KB", "LARP_RT_POSITIONS_CHUNK_KB",
         ] {
             let entries = with(key).unwrap_or_else(|| panic!("{key} invalidated the manifest"));
             assert_eq!(entries.get(&name(1)), Some(&name(2)));

@@ -138,6 +138,20 @@ const OWN: u64 = LARGE / 2;
 /// then waits for: `Host::copies_behind_tiles`), small against what a
 /// buffer holds.
 pub(crate) const CHUNK: u64 = 4 << 20;
+const SMALL_CARD_CHUNK: u64 = 1 << 20;
+
+pub(crate) fn chunk() -> u64 {
+    static BYTES: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    BYTES
+        .get()
+        .copied()
+        .or_else(|| {
+            let bytes = crate::sparse::chunk_on_host("LARP_GEOMETRY_CHUNK_KB", SMALL_CARD_CHUNK, CHUNK)?;
+            Some(*BYTES.get_or_init(|| bytes))
+        })
+        .unwrap_or(CHUNK)
+}
+
 /// Upload memory is cut from buffers of this size; a request over
 /// [`OWN_UPLOAD`] gets a buffer of its own.
 const UPLOAD: u64 = 32 << 20;
@@ -423,7 +437,7 @@ impl State {
         let sparse = if large {
             let sparse = crate::sparse::Sparse::new(
                 size,
-                CHUNK,
+                chunk(),
                 windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_STATE_COMMON,
                 crate::sparse::Class::Geometry,
             );

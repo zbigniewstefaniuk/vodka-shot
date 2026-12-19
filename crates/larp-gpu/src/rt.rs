@@ -132,6 +132,7 @@ const POOL_MB: u64 = 512;
 /// The pool's chunk where it is a reserved buffer ([`Sparse`]): its ranges are taken first fit
 /// ([`Runs`]), so what is in use lies low, and a chunk of several tiles is mapped in one go.
 const POOL_CHUNK: u64 = 1 << 20;
+const SMALL_CARD_POOL_CHUNK: u64 = 256 << 10;
 
 /// A chunk of a block of the title's structure memory where it is a reserved buffer: one tile
 /// (where the title's allocators put a structure in a block was not read).
@@ -319,7 +320,9 @@ fn make_copies(device: &ID3D12Device, size: u64) -> Option<Copies> {
     let sparse = if off() {
         None
     } else {
-        Sparse::new(size, POOL_CHUNK, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, Class::Positions)
+        let chunk = crate::sparse::chunk_on_host("LARP_RT_POSITIONS_CHUNK_KB", SMALL_CARD_POOL_CHUNK, POOL_CHUNK)
+            .unwrap_or(POOL_CHUNK);
+        Sparse::new(size, chunk, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, Class::Positions)
     };
     let pool = match &sparse {
         Some(s) => {

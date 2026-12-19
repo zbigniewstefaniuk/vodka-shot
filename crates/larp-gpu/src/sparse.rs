@@ -295,6 +295,18 @@ pub(crate) fn whole(class: Class) {
     WHOLE[class as usize].fetch_add(1, Ordering::Relaxed);
 }
 
+pub(crate) fn chunk_on_host(setting: &'static str, small_card: u64, usual: u64) -> Option<u64> {
+    let host = crate::host::host()?;
+    let asked = asked_chunk(std::env::var(setting).ok().as_deref());
+    let bytes = asked.unwrap_or(if crate::heaps::small_card(host.adapter_memory()) { small_card } else { usual });
+    tracing::info!(setting, kb = bytes >> 10, "reserved buffers: memory mapped in chunks of this size");
+    Some(bytes)
+}
+
+fn asked_chunk(kb: Option<&str>) -> Option<u64> {
+    kb?.trim().parse::<u64>().ok()?.checked_mul(1 << 10).filter(|bytes| bytes.is_power_of_two() && *bytes >= TILE)
+}
+
 impl Sparse {
     /// A reserved buffer of `size` bytes (on `chunk`, whole tiles) starting in `state`, with
     /// unordered access, nothing mapped. `None` below the tiled resources tier its class needs
@@ -747,7 +759,17 @@ pub(crate) mod idle_test {
 
 #[cfg(test)]
 mod tests {
-    use super::{TileRun, coalesce_runs, idle_cutoff, idle_timeout_for};
+    use super::{TileRun, asked_chunk, coalesce_runs, idle_cutoff, idle_timeout_for};
+
+    #[test]
+    fn a_chunk_setting_takes_whole_tiles_in_powers_of_two() {
+        assert_eq!(asked_chunk(Some("1024")), Some(1 << 20));
+        assert_eq!(asked_chunk(Some(" 4096 ")), Some(4 << 20));
+        assert_eq!(asked_chunk(Some("64")), Some(64 << 10));
+        for refused in [None, Some(""), Some("32"), Some("1000"), Some("0"), Some("x"), Some("18446744073709551615")] {
+            assert_eq!(asked_chunk(refused), None);
+        }
+    }
 
     #[test]
     fn sparse_idle_timeout_shortens_under_over_budget_pressure() {

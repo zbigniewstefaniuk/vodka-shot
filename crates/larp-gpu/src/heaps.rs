@@ -81,17 +81,18 @@ const OVER_BUDGET_IDLE_MS: u64 = 1_000;
 /// free, about 90 MB back to the texture streamer, fps unchanged (#5692).
 pub(crate) const FIXED_TILE_HEAP: u64 = 4 << 20;
 
-/// The sparse chunk size used by `crate::pieces`.
-const GEOMETRY_CHUNK: u64 = crate::pieces::CHUNK;
-
 fn geometry_heap_size(tight: bool) -> u64 {
-    GEOMETRY_CHUNK * if tight { 2 } else { 8 }
+    crate::pieces::chunk() * if tight { 2 } else { 8 }
 }
 
 const SIX_GB_CARD_MOST: u64 = 7 << 30;
 
+pub(crate) fn small_card(dedicated: u64) -> bool {
+    (1..SIX_GB_CARD_MOST).contains(&dedicated)
+}
+
 fn geometry_heap_size_on(dedicated: u64, usual: u64) -> u64 {
-    if (1..SIX_GB_CARD_MOST).contains(&dedicated) { GEOMETRY_CHUNK } else { usual }
+    if small_card(dedicated) { crate::pieces::chunk() } else { usual }
 }
 
 /// Where a buffer's memory is and how it is reached.
@@ -1015,7 +1016,7 @@ mod tests {
     #[test]
     fn each_chunk_of_geometry_has_its_own_heap_on_a_six_gb_card_only() {
         let usual = geometry_heap_size(true);
-        assert_eq!(geometry_heap_size_on(6 << 30, usual), GEOMETRY_CHUNK);
+        assert_eq!(geometry_heap_size_on(6 << 30, usual), crate::pieces::chunk());
         for dedicated in [0, SIX_GB_CARD_MOST, 8 << 30] {
             assert_eq!(geometry_heap_size_on(dedicated, usual), usual);
         }
@@ -1033,7 +1034,7 @@ mod tests {
         assert_eq!(selected_heap_size(kind, || SMALL_CARD_HEAP, Some(HEAP)), 8 << 20);
         assert_eq!(selected_heap_size(kind, || HEAP, Some(SMALL_CARD_HEAP)), 32 << 20);
         assert_eq!(fixed_kind(Kind::Upload, Geometry, 4 << 20), Kind::Upload);
-        for size in [GEOMETRY_CHUNK - STEP, GEOMETRY_CHUNK + STEP] {
+        for size in [crate::pieces::chunk() - STEP, crate::pieces::chunk() + STEP] {
             assert_eq!(fixed_kind(Kind::Card, Geometry, size), Kind::Card);
         }
     }
@@ -1372,7 +1373,7 @@ fn fixed_kind(kind: Kind, pool: crate::hostmem::Pool, len: u64) -> Kind {
         Kind::Card if matches!(pool, crate::hostmem::Pool::RayTracing) && len <= FIXED_TILE_HEAP => {
             Kind::CardTilesFixed
         }
-        Kind::Card if matches!(pool, crate::hostmem::Pool::Geometry) && len == GEOMETRY_CHUNK => {
+        Kind::Card if matches!(pool, crate::hostmem::Pool::Geometry) && len == crate::pieces::chunk() => {
             Kind::CardGeometryTiles
         }
         kind => kind,
