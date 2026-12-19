@@ -1,6 +1,6 @@
 use std::collections::VecDeque;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed};
 
 use super::Figures;
 use crate::allocators::Census;
@@ -12,7 +12,12 @@ const FOLLOW_SHARE: i64 = 32;
 const WINDOW: usize = 5;
 const MOST_BILLED_RECORDS: u32 = 64;
 
-static INDIRECT: [AtomicU64; 5] = [const { AtomicU64::new(0) }; 5];
+const SHARDS: usize = 16;
+
+#[repr(align(128))]
+struct Shard([AtomicU64; 5]);
+
+static INDIRECT: [Shard; SHARDS] = [const { Shard([const { AtomicU64::new(0) }; 5]) }; SHARDS];
 const CALLS: usize = 0;
 const COUNTED: usize = 1;
 const RECORDS: usize = 2;
@@ -86,17 +91,33 @@ impl Watch {
     }
 }
 
+fn own_shard() -> &'static [AtomicU64; 5] {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    thread_local! { static AT: usize = NEXT.fetch_add(1, Relaxed) % SHARDS; }
+    &INDIRECT[AT.with(|&at| at)].0
+}
+
 pub(crate) fn note_indirect(records: u32, counted: bool) {
-    INDIRECT[CALLS].fetch_add(1, Relaxed);
-    INDIRECT[COUNTED].fetch_add(u64::from(counted), Relaxed);
-    INDIRECT[RECORDS].fetch_add(u64::from(records), Relaxed);
-    INDIRECT[BILLED].fetch_add(u64::from(records.min(MOST_BILLED_RECORDS)), Relaxed);
-    INDIRECT[LARGEST].fetch_max(u64::from(records), Relaxed);
+    let counts = own_shard();
+    counts[CALLS].fetch_add(1, Relaxed);
+    counts[COUNTED].fetch_add(u64::from(counted), Relaxed);
+    counts[RECORDS].fetch_add(u64::from(records), Relaxed);
+    counts[BILLED].fetch_add(u64::from(records.min(MOST_BILLED_RECORDS)), Relaxed);
+    counts[LARGEST].fetch_max(u64::from(records), Relaxed);
 }
 
 fn take_indirect() -> Indirect {
-    let [calls, counted, records, billed, largest] = [CALLS, COUNTED, RECORDS, BILLED, LARGEST].map(|i| INDIRECT[i].swap(0, Relaxed));
-    Indirect { calls, counted, records, billed, largest }
+    INDIRECT.iter().fold(Indirect::default(), |sum, shard| {
+        let [calls, counted, records, billed, largest] =
+            [CALLS, COUNTED, RECORDS, BILLED, LARGEST].map(|i| shard.0[i].swap(0, Relaxed));
+        Indirect {
+            calls: sum.calls + calls,
+            counted: sum.counted + counted,
+            records: sum.records + records,
+            billed: sum.billed + billed,
+            largest: sum.largest.max(largest),
+        }
+    })
 }
 
 fn locked() -> std::sync::MutexGuard<'static, Watch> {
@@ -135,6 +156,16 @@ mod tests {
     use super::*;
 
     const MIB: i64 = 1 << 20;
+
+    #[test]
+    fn indirect_counts_from_every_thread_add_up() {
+        take_indirect();
+        note_indirect(3, false);
+        std::thread::spawn(|| note_indirect(70, true)).join().unwrap();
+        let expected = Indirect { calls: 2, counted: 1, records: 73, billed: 3 + 64, largest: 70 };
+        assert_eq!(take_indirect(), expected);
+        assert_eq!(take_indirect(), Indirect::default());
+    }
 
     fn moment(frame: u64) -> Moment {
         Moment { frame, ..Moment::default() }
