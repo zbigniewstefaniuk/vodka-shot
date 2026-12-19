@@ -1112,20 +1112,6 @@ pub(super) fn mode() -> Mode {
     *MODE
 }
 
-/// Whether PlayStation capacitive touchpad world-map navigation should keep
-/// the `mapmouse` map camera hooks installed even under `LARP_CONTROLS=pad`.
-#[allow(dead_code)] // live F10 setting in LarpCity; VODKA sets it at start
-pub(crate) fn touchpad_map_enabled() -> bool {
-    #[cfg(windows)]
-    {
-        mode() != Mode::Off && super::touchpad::mode().map_enabled()
-    }
-    #[cfg(not(windows))]
-    {
-        false
-    }
-}
-
 /// Whether a PlayStation pad (DualSense, DualSense Edge or DualShock 4) is
 /// connected, read from the HID device paths alone, without opening one:
 /// the runner draws PlayStation prompts at the start when it is (unless
