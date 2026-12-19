@@ -749,8 +749,8 @@ mod twin_tests {
     fn depth_plane_is_absent_until_first_request_and_then_shared() {
         for (format, split) in [(55, false), (40, false), (118, true), (45, true)] {
             let desc = depth(format);
-            let (texture, _) = host_texture(&desc, 0, std::ptr::null(), Some(&[]), 0, None).unwrap();
-            let twin = twin_texture(&desc, &texture).unwrap();
+            let made = host_texture(&desc, 0, std::ptr::null(), Some(&[]), 0, None).unwrap();
+            let twin = twin_texture(&desc, &made.texture).unwrap();
             assert_eq!(twin.has_plane(), split);
             assert!(twin.plane_if_made().is_none());
             assert!(twin.plane.get().is_none());

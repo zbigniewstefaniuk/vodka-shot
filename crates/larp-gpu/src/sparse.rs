@@ -304,7 +304,7 @@ pub(crate) fn chunk_on_host(setting: &'static str, small_card: u64, usual: u64) 
 }
 
 fn asked_chunk(kb: Option<&str>) -> Option<u64> {
-    kb?.trim().parse::<u64>().ok()?.checked_mul(1 << 10).filter(|bytes| bytes.is_power_of_two() && (TILE..=crate::pieces::CHUNK).contains(bytes))
+    kb?.trim().parse::<u64>().ok()?.checked_mul(1 << 10).filter(|bytes| bytes.is_power_of_two() && (TILE..=crate::pieces::CHUNK_NORMAL).contains(bytes))
 }
 
 impl Sparse {
