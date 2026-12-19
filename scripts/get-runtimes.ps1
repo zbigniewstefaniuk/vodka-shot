@@ -19,7 +19,7 @@ param(
     [string]$Destination,
     [ArgumentCompleter({
         param($command, $parameter, $word)
-        'D3D12', 'DLSS', 'DLSSRR', 'DLSSLATEWARP', 'DLSSINT8', 'Streamline', 'MFG', 'FSR', 'XeSS', 'SDL3' -like "$word*"
+        'D3D12', 'DLSS', 'DLSSRR', 'DLSSLATEWARP', 'DLSSINT8', 'Streamline', 'MFG', 'FSR', 'XeSS', 'SDL3', 'DXC' -like "$word*"
     })]
     [string[]]$Components = @('D3D12', 'DLSS', 'Streamline', 'MFG', 'FSR', 'XeSS', 'SDL3'),
     [switch]$Help
@@ -158,6 +158,18 @@ $runtimes = @{
         Files = @(
             (New-RuntimeFile 'SDL3.dll' '66844F10251CC1C10619ED5D8E4E3224F564900EE6D69BA87D63DE782ADDAE40')
             (New-RuntimeFile 'sdl3-license.txt' '1C040B8271B37E5076359F8FD54240E371114112924D2DF81EF87C7D6A1DFDFD' 'LICENSE.txt')
+        )
+    }
+    DXC = @{
+        Label = 'Microsoft DirectX Shader Compiler 1.8.2502'
+        Folder = 'dxc'
+        Signer = 'Microsoft Corporation'
+        Archive = 'https://github.com/microsoft/DirectXShaderCompiler/releases/download/v1.8.2502/dxc_2025_02_20.zip'
+        ArchiveSha256 = '70B1913A1BFCE4A3E1A5311D16246F4ECDF3A3E613ABEC8AA529E57668426F85'
+        Files = @(
+            (New-RuntimeFile 'dxc.exe' 'AE4BF100B8C64AB03CDC0EE5996D5F212E96C59D6D37340359342D714AC6C004' 'bin/x64/dxc.exe')
+            (New-RuntimeFile 'dxcompiler.dll' 'F79943B02F73B621421B58A569FD6EE120D0023FB6BFA23844ECAD6B00D6A295' 'bin/x64/dxcompiler.dll')
+            (New-RuntimeFile 'dxil.dll' '62736E99AA534A942873F92B881A71B2CB6AD62B8D7481EA7A8AD8E9888A8056' 'bin/x64/dxil.dll')
         )
     }
 }

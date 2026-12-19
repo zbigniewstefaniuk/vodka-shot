@@ -38,7 +38,81 @@ fn main() {
         println!("cargo:rustc-link-arg-bins=/EXPORT:D3D12SDKPath,DATA");
     }
     replacements();
+    beside_program();
     build_id();
+}
+
+const OPTIONS: &str = "LARP_THIN_THREADS=3\nLARP_SEND_AS_PREPARED_MAX_INFLIGHT=0\n";
+const HLSL_2021_PROBE: &str = "[numthreads(1, 1, 1)] void main() {}\n";
+
+fn repo() -> &'static Path {
+    Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2).unwrap()
+}
+
+fn out_dir() -> PathBuf {
+    PathBuf::from(std::env::var_os("OUT_DIR").expect("Cargo sets OUT_DIR"))
+}
+
+fn get_runtimes(component: &str, destination: &Path) -> Result<(), String> {
+    let script = repo().join("scripts").join("get-runtimes.ps1");
+    let run = Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"])
+        .arg(&script)
+        .args(["-Components", component, "-Destination"])
+        .arg(destination)
+        .output()
+        .map_err(|error| format!("powershell.exe did not start for {}: {error}", script.display()))?;
+    if run.status.success() {
+        return Ok(());
+    }
+    Err(format!(
+        "{} -Components {component}:\n{}{}",
+        script.display(),
+        String::from_utf8_lossy(&run.stdout),
+        String::from_utf8_lossy(&run.stderr)
+    ))
+}
+
+fn accepts_hlsl_2021(dxc: &Path) -> bool {
+    let source = out_dir().join("hlsl-2021-probe.hlsl");
+    std::fs::write(&source, HLSL_2021_PROBE).is_ok()
+        && Command::new(dxc)
+            .args(["-nologo", "-T", "cs_6_6", "-E", "main", "-HV", "2021"])
+            .arg(&source)
+            .arg("-Fo")
+            .arg(source.with_extension("dxil"))
+            .output()
+            .is_ok_and(|run| run.status.success())
+}
+
+fn hlsl_2021_dxc(found: PathBuf) -> PathBuf {
+    let named = std::env::var_os("DXC").is_some_and(|value| !value.is_empty());
+    if named || !cfg!(windows) || accepts_hlsl_2021(&found) {
+        return found;
+    }
+    println!("cargo:warning={} does not compile HLSL 2021: using DXC 1.8.2502 from target\\dxc", found.display());
+    let target = repo().join("target");
+    get_runtimes("DXC", &target).unwrap_or_else(|error| panic!("{error}\nset DXC to a dxc.exe that accepts -HV 2021"));
+    target.join("dxc").join("dxc.exe")
+}
+
+fn beside_program() {
+    if !cfg!(windows) || std::env::var("PROFILE").as_deref() != Ok("release") {
+        return;
+    }
+    let out = out_dir();
+    let Some(program) = out.ancestors().nth(2).filter(|p| p.ends_with("build")).and_then(Path::parent) else {
+        return;
+    };
+    if !program.join("D3D12").join("D3D12Core.dll").is_file()
+        && let Err(error) = get_runtimes("D3D12", program)
+    {
+        println!("cargo:warning=D3D12 runtime not placed beside the program: {error}");
+    }
+    let options = program.join("vodka-shot.env");
+    if !options.exists() {
+        std::fs::write(&options, OPTIONS).unwrap_or_else(|error| panic!("{}: {error}", options.display()));
+    }
 }
 
 /// Embeds `VODKA_BUILD_ID` (set by `scripts/build-release.ps1` to the commit
@@ -157,7 +231,7 @@ fn compile_pending(jobs: Vec<(&Path, PathBuf, &str, &str)>, failed: &mut Vec<Str
     if jobs.is_empty() {
         return;
     }
-    let compiler = dxc();
+    let compiler = hlsl_2021_dxc(dxc());
     let workers = std::env::var("NUM_JOBS")
         .ok()
         .and_then(|v| v.parse::<usize>().ok())
