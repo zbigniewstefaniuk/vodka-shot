@@ -671,6 +671,7 @@ pub(crate) fn send(host: &crate::host::Host) {
                 }
             }
         });
+        host.geometry_tiles_sent();
         if unmap_count > 0 {
             UNMAPS.fetch_add(unmap_count, Ordering::Relaxed);
         }

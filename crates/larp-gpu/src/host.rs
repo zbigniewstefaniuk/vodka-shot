@@ -9882,6 +9882,7 @@ impl Host {
             batch.flush(self, number);
         }
         crate::poolheap::send(self);
+        crate::hairtiled::send(self);
         if !up.is_empty() {
             let copies: Vec<_> = up
                 .iter()
