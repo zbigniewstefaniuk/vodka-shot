@@ -53,6 +53,7 @@ pub struct Moved {
     /// outside it (`[object + index * n + disp]`, the object staying where
     /// it is): the offset in the image of each 32-bit field, and its value.
     pub fields: &'static [(u32, i32)],
+    pub subtracting: &'static [(u32, i32)],
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -166,6 +167,7 @@ fn holder(ranges: &[(u32, u32, usize)], rva: u32) -> Option<usize> {
 pub struct Site {
     pub field: u32,
     pub range: usize,
+    pub subtracts: bool,
 }
 
 /// Decodes `[begin, end)` of the image and calls `each` with every
@@ -283,7 +285,7 @@ pub unsafe fn search(base: usize, moved: &[Moved]) -> Result<(Vec<Site>, u32, u3
                     if let Some(range) = u32::try_from(to).ok().and_then(|to| holder(&ranges, to))
                         && offsets.displacement_size() == 4
                     {
-                        sites.push(Site { field: rva + offsets.displacement_offset() as u32, range });
+                        sites.push(Site { field: rva + offsets.displacement_offset() as u32, range, subtracts: false });
                         counts[range] += 1;
                     }
                 } else if ins.memory_base() != Register::None || ins.memory_index() != Register::None {
@@ -325,14 +327,16 @@ pub unsafe fn search(base: usize, moved: &[Moved]) -> Result<(Vec<Site>, u32, u3
                     field = Some(at + offsets.displacement_offset() as u32);
                 }
             }
-            outside.push(Site { field: field.ok_or(MoveError::Extra(at, range))?, range });
+            outside.push(Site { field: field.ok_or(MoveError::Extra(at, range))?, range, subtracts: false });
         }
-        for &(field, value) in m.fields {
+        let added = m.fields.iter().map(|&pair| (pair, false));
+        let subtracted = m.subtracting.iter().map(|&pair| (pair, true));
+        for ((field, value), subtracts) in added.chain(subtracted) {
             // SAFETY: four bytes of the mapped image, by the table.
             if unsafe { ((base + field as usize) as *const i32).read_unaligned() } != value {
                 return Err(MoveError::Extra(field, range));
             }
-            outside.push(Site { field, range });
+            outside.push(Site { field, range, subtracts });
         }
     }
     sites.append(&mut outside);
@@ -372,6 +376,7 @@ pub unsafe fn move_data(base: usize, moved: &[Moved]) -> Result<Vec<usize>, Move
         .iter()
         .map(|s| {
             let delta = homes[s.range] as i64 - (base + moved[s.range].rva as usize) as i64;
+            let delta = if s.subtracts { -delta } else { delta };
             // SAFETY: a displacement field of the image's code, found above.
             let old = unsafe { ((base + s.field as usize) as *const i32).read_unaligned() };
             i32::try_from(old as i64 + delta).map(|new| (s.field, new)).map_err(|_| MoveError::Reach(s.field))

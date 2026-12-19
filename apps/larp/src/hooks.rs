@@ -396,6 +396,27 @@ extern "system" fn wc_heap_free(allocator: u64, at: u64) -> u64 {
     original(allocator, at)
 }
 
+pub fn scene_queue(blake3_hex: &str, base: usize) {
+    if std::env::var("LARP_SCENE_QUEUE").is_ok_and(|value| value.trim() == "0") {
+        tracing::info!("scene queue: the title's own (LARP_SCENE_QUEUE=0)");
+        return;
+    }
+    let Some(queue) = larp_game::hooks::hooks(blake3_hex).and_then(|h| h.scene_queue) else {
+        tracing::warn!("hook: none for this build (scene queue): the title keeps its own");
+        return;
+    };
+    // SAFETY: the table is for this image (its hash) at `base`; no title code or hook yet.
+    match unsafe { larp_loader::move_data(base, &[queue]) } {
+        Ok(homes) => tracing::info!(
+            "scene queue: moved to {:#x}, {} bytes of room against the title's {}",
+            homes[0],
+            queue.room,
+            queue.len
+        ),
+        Err(e) => tracing::warn!("scene queue: not moved: {e}; the title keeps its own"),
+    }
+}
+
 /// Gives the title's write-combined heap and its alias pool room past the
 /// console's (`larp_game::hooks::Capacities`), in the image at `base`,
 /// if it is a build we have them for. Both are sized for the console's
