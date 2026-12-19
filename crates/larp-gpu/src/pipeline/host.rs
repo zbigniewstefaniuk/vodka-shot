@@ -599,6 +599,9 @@ pub(crate) struct Stage {
     /// (`larp_shader::emit::sites::listed`) and binds no host structure
     /// view: what `crate::rt::walks_bound` is told of at each bind.
     pub(crate) walks_listed: bool,
+    pub(crate) water_resolve: bool,
+    pub(crate) rr_view: bool,
+    pub(crate) rr_hit_distance: bool,
     /// Its replacement picks structures from the view heap
     /// (`crate::shader_replace::heap_structures`): each bind keeps what the
     /// heap's structure slots show (`crate::rt::heap_structures`).
@@ -1389,6 +1392,9 @@ impl HostPipeline {
                 root_uavs: Vec::new(),
                 walks_listed: !t.root_srvs.iter().any(|&s| larp_shader::emit::sites::is_rtas_slot(s))
                     && u64::from_str_radix(&shader.hash, 16).is_ok_and(larp_shader::emit::sites::listed),
+                water_resolve: shader.hash.eq_ignore_ascii_case(crate::draw::water::RESOLVE),
+                rr_view: shader.hash == crate::draw::RR_VIEW_SHADER,
+                rr_hit_distance: shader.hash == crate::draw::RR_HIT_DISTANCE_SHADER,
                 heap_structures: !stage_fallback
                     && !stage_lean
                     && crate::shader_replace::heap_structures(&shader.hash),
@@ -2675,6 +2681,9 @@ mod tests {
             promoted_uav_bundle: Some(BundlePlan { param: 14, count: 2, entries: vec![] }),
             promoted_samplers: vec![(0, 0, 1, 15)],
             walks_listed: false,
+            water_resolve: false,
+            rr_view: false,
+            rr_hit_distance: false,
             heap_structures: false,
             quad: false,
             fallback: false,

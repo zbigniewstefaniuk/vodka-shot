@@ -28,7 +28,10 @@ use crate::pipeline::host::{HostPipeline, RectMode};
 use crate::shadow::UploadUnavailable;
 use crate::tablefill::Described;
 
-mod water;
+pub(crate) mod water;
+
+pub(crate) const RR_VIEW_SHADER: &str = "71883e40620a567a";
+pub(crate) const RR_HIT_DISTANCE_SHADER: &str = "63381c3250b287fa";
 
 /// A missing copy may have a defined fallback. A refused upload must
 /// instead drop the bind so the next draw can retry it.
@@ -748,12 +751,9 @@ pub(crate) struct State {
     /// the fed heap copy, avoiding redundant `Shadow::refresh` calls on
     /// subsequent `BYTES_IN_HEAP` / fed-heap constant entries in release builds.
     fed_held: (u64, usize),
-    /// `HostList::id` for which `kept_ptrs`, `noted_pipelines`, and `kept_unk` apply (`larpcity/larp#4234`).
     kept_list: u64,
     /// Raw COM pointers already kept on `kept_list`.
     kept_ptrs: crate::host::FastSet<usize>,
-    /// PSO raw pointers whose name has already been recorded on `kept_list`.
-    noted_pipelines: crate::host::FastSet<usize>,
     /// Buffered free-threaded `IUnknown` holds flushed via `HostList::keep_batch`.
     kept_unk: Vec<KeptUnk>,
     /// Recording, title refresh epoch and descriptor stage sequence.
@@ -5301,7 +5301,6 @@ impl State {
             fed_held,
             kept_list,
             kept_ptrs,
-            noted_pipelines,
             kept_unk,
             cbv_cache_key,
             cbv_epoch,
@@ -5414,7 +5413,6 @@ impl State {
         *fed_held = (0, 0);
         *kept_list = 0;
         kept_ptrs.clear();
-        noted_pipelines.clear();
         kept_unk.reuse();
         *cbv_cache_key = Default::default();
         *cbv_epoch = 0;
@@ -6527,7 +6525,6 @@ impl State {
             if self.kept_list != list_id {
                 self.kept_list = list_id;
                 self.kept_ptrs.clear();
-                self.noted_pipelines.clear();
                 self.kept_unk.clear();
             }
             // Root signatures shared by consecutive PSOs are already held.
@@ -6542,7 +6539,6 @@ impl State {
             if self.kept_list != list_id {
                 self.kept_list = list_id;
                 self.kept_ptrs.clear();
-                self.noted_pipelines.clear();
                 self.kept_unk.clear();
             }
             // SAFETY: an open list and a live pipeline. A PSO's first bind is
@@ -6575,7 +6571,7 @@ impl State {
                 set_pipeline();
             }
             self.host_pipeline = p.pso.as_raw() as usize;
-            if self.noted_pipelines.insert(self.host_pipeline) {
+            if !self.kept_ptrs.contains(&self.host_pipeline) {
                 list.used_pipeline(&p.name);
             }
             // The title may release the pipeline before it submits the list.
@@ -8807,13 +8803,13 @@ impl State {
         if !crate::rr::ready() {
             return;
         }
-        if p.stages.iter().any(|s| s.shader.hash == "71883e40620a567a") {
+        if p.stages.iter().any(|s| s.rr_view) {
             let words = self.probe_view_words(true, 1, 152, 0, 120);
             if !words.is_empty() {
                 crate::rr::note_view(&words);
             }
         }
-        if p.stages.iter().any(|s| s.shader.hash == "63381c3250b287fa")
+        if p.stages.iter().any(|s| s.rr_hit_distance)
             && let Some(resource) = self.resolve_table_resource(true, 1, 56)
         {
             crate::rr::note_hit_distance(resource);
