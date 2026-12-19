@@ -851,7 +851,7 @@ type InputKey = ((u64, u64), u64, u64, u32);
 
 /// The host resource of a view made at a single slot of a list's own
 /// ([`State::held`]).
-struct HeldResource(#[allow(dead_code)] ID3D12Resource);
+struct HeldResource(#[allow(dead_code)] crate::descriptor::host::KeptResource);
 // SAFETY: D3D12 resources are free-threaded.
 unsafe impl Send for HeldResource {}
 
@@ -9042,7 +9042,9 @@ impl State {
     ) {
         // State owns both the dynamic allocation and its COM reference.
         // A cut forgets the pointer index only, never the earlier list's holds.
-        self.held_raw_bufs.hold(buffer.as_raw() as usize, || self.held.push(HeldResource(buffer.clone())));
+        self.held_raw_bufs.hold(buffer.as_raw() as usize, || {
+            self.held.push(HeldResource(crate::descriptor::host::KeptResource::plain(buffer.clone())))
+        });
         host.raw_at_fast(slot, buffer, offset, len, write_shadow, false);
     }
 

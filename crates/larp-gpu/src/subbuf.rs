@@ -513,4 +513,36 @@ mod tests {
         assert_eq!(TEST_STATS.live.load(Relaxed), 0);
         assert_eq!(TEST_STATS.kept.load(Relaxed), 0);
     }
+
+    #[test]
+    fn slot_shown_by_a_view_goes_back_only_after_its_last_holder() {
+        static TEST_STATS: ArenaStats = ArenaStats {
+            live: AtomicU64::new(0),
+            kept: AtomicU64::new(0),
+        };
+        let any_submission_finished = u64::MAX;
+        let mut pool = PoolCore::<u32>::new(&TEST_STATS);
+        let (bin, slot_bytes) = class_for(200).unwrap();
+        let first = pool.push_arena_and_alloc(bin, slot_bytes, 1, 0);
+        let first_slot = first.slot;
+        let copy_hold = Arc::new(SubSlotCore { arena: first.arena, slot: first_slot, ready_fn: test_started });
+        let view_hold = Arc::clone(&copy_hold);
+
+        drop(copy_hold);
+        assert!(pool.bins[bin][0].state.lock().unwrap().freed.is_empty());
+        let while_shown = pool.try_alloc(bin, slot_bytes, any_submission_finished, true).expect("bumps a fresh slot");
+        assert_ne!(while_shown.slot, first_slot);
+        assert!(!while_shown.needs_zero);
+        let other_copy = SubSlotCore { arena: while_shown.arena, slot: while_shown.slot, ready_fn: test_started };
+
+        drop(view_hold);
+        let reused = pool.try_alloc(bin, slot_bytes, any_submission_finished, true).expect("reuses the freed slot");
+        assert_eq!((reused.slot, reused.needs_zero), (first_slot, true));
+        let next_copy = SubSlotCore { arena: reused.arena, slot: reused.slot, ready_fn: test_started };
+
+        drop((other_copy, next_copy));
+        pool.bins[bin].clear();
+        assert_eq!(TEST_STATS.live.load(Relaxed), 0);
+        assert_eq!(TEST_STATS.kept.load(Relaxed), 0);
+    }
 }

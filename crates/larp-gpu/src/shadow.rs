@@ -186,7 +186,7 @@ pub(crate) struct Shadow {
     /// Reserved slot size in bytes inside `buffer` when sub-allocated via `crate::subbuf` (0 otherwise).
     slot_bytes: u64,
     /// Retains the slot inside its shared 2 MiB arena until final drop (`crate::subbuf`).
-    subslot: Option<crate::subbuf::SubSlot>,
+    subslot: Option<Arc<crate::subbuf::SubSlot>>,
     /// Demand-committed tiled backing for the Strand Hair buffer (`crate::hairtiled`).
     hair_tiled: Option<crate::hairtiled::HairTiledHandle>,
     pub(crate) place: crate::cardmem::placeline::Mark,
@@ -2292,6 +2292,10 @@ impl Shadow {
         self.base_offset
     }
 
+    pub(crate) fn sub_slot(&self) -> Option<Arc<crate::subbuf::SubSlot>> {
+        self.subslot.clone()
+    }
+
     fn vram_bytes(&self) -> u64 {
         match () {
             () if self.hair_tiled.is_some() => 0,
@@ -2657,7 +2661,7 @@ impl Shadow {
         shadow.slab = slab;
         shadow.base_offset = base_offset;
         shadow.slot_bytes = slot_bytes;
-        shadow.subslot = subslot;
+        shadow.subslot = subslot.map(Arc::new);
         shadow.hair_tiled = hair_tiled;
         shadow.taken = taken;
         shadow.readback = readback;
@@ -2884,7 +2888,7 @@ impl Shadow {
         shadow.slab = slab;
         shadow.base_offset = base_offset;
         shadow.slot_bytes = slot_bytes;
-        shadow.subslot = subslot;
+        shadow.subslot = subslot.map(Arc::new);
         UPLOADED_LIVE[0].fetch_add(1, Ordering::Relaxed);
         UPLOADED_LIVE[1].fetch_add(shadow.vram_bytes(), Ordering::Relaxed);
         Some(shadow)
