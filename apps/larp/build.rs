@@ -53,6 +53,10 @@ fn out_dir() -> PathBuf {
     PathBuf::from(std::env::var_os("OUT_DIR").expect("Cargo sets OUT_DIR"))
 }
 
+fn profile_folder(out: &Path) -> Option<&Path> {
+    out.ancestors().find(|folder| folder.ends_with("build")).and_then(Path::parent)
+}
+
 fn get_runtimes(component: &str, destination: &Path) -> Result<(), String> {
     let script = repo().join("scripts").join("get-runtimes.ps1");
     let run = Command::new("powershell.exe")
@@ -101,7 +105,7 @@ fn beside_program() {
         return;
     }
     let out = out_dir();
-    let Some(program) = out.ancestors().nth(2).filter(|p| p.ends_with("build")).and_then(Path::parent) else {
+    let Some(program) = profile_folder(&out) else {
         return;
     };
     if !program.join("D3D12").join("D3D12Core.dll").is_file()
@@ -198,9 +202,7 @@ fn compile(dxc: &Path, from: &Path, to: &Path, profile: &str, opt: &str) -> Resu
 /// shader folder that way. Stage the same files beside other Cargo builds.
 fn stage_replacements(out: &Path, built: &[PathBuf]) {
     let cargo_out = PathBuf::from(std::env::var_os("OUT_DIR").expect("Cargo sets OUT_DIR"));
-    // <profile>/build/larp-<hash>/out
-    let Some(bin) = cargo_out.ancestors().nth(2)
-        .filter(|p| p.ends_with("build")).and_then(Path::parent) else {
+    let Some(bin) = profile_folder(&cargo_out) else {
         println!("cargo:warning=Cannot locate the profile folder from {}", cargo_out.display());
         return;
     };
