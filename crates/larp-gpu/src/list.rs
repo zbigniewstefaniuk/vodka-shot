@@ -3508,7 +3508,7 @@ mod legacy_tests {
             ),
             S_OK
         );
-        let (depth, twin) = crate::resource::host_side(title).unwrap();
+        let (depth, twin) = crate::resource::host_side_with_twin(title).unwrap();
         let twin = twin.unwrap();
         let weak = Arc::downgrade(&twin);
         let ordinary = Arc::downgrade(&depth);
