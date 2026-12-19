@@ -1646,7 +1646,7 @@ impl Module {
                     {
                         self.blocks[b].term = Some(Term::CondBr(r, t, f));
                     }
-                    pref.extend(self.blocks[b].body.drain(..));
+                    pref.append(&mut self.blocks[b].body);
                     self.blocks[b].body = pref;
                 }
             }
@@ -4867,15 +4867,15 @@ impl Module {
                         }
                     }
                     match (op, fa, fb) {
-                        (Bin::Add, _, Some(y)) if y == 0.0 => return Some(a),
-                        (Bin::Add, Some(x), _) if x == 0.0 => return Some(b),
-                        (Bin::Sub, Some(x), _) if x == 0.0 => return self.negated_float(b),
-                        (Bin::Sub, _, Some(y)) if y == 0.0 => return Some(a),
+                        (Bin::Add, _, Some(0.0)) => return Some(a),
+                        (Bin::Add, Some(0.0), _) => return Some(b),
+                        (Bin::Sub, Some(0.0), _) => return self.negated_float(b),
+                        (Bin::Sub, _, Some(0.0)) => return Some(a),
                         (Bin::Sub, _, _) if a == b => return Some(self.f32(0)),
-                        (Bin::Mul, _, Some(y)) if y == 1.0 => return Some(a),
-                        (Bin::Mul, Some(x), _) if x == 1.0 => return Some(b),
-                        (Bin::Mul, _, Some(y)) if y == 0.0 => return Some(self.f32(0)),
-                        (Bin::Mul, Some(x), _) if x == 0.0 => return Some(self.f32(0)),
+                        (Bin::Mul, _, Some(1.0)) => return Some(a),
+                        (Bin::Mul, Some(1.0), _) => return Some(b),
+                        (Bin::Mul, _, Some(0.0)) => return Some(self.f32(0)),
+                        (Bin::Mul, Some(0.0), _) => return Some(self.f32(0)),
                         (Bin::Mul, None, Some(y)) => {
                             if let Some(na) = self.negated_float(a) {
                                 let neg_y = self.f32((-y).to_bits());
@@ -4894,7 +4894,7 @@ impl Module {
                             }
                             return None;
                         }
-                        (Bin::SDiv, _, Some(y)) if y == 1.0 => return Some(a),
+                        (Bin::SDiv, _, Some(1.0)) => return Some(a),
                         (Bin::SDiv, None, Some(y)) if y.is_normal() => {
                             let inv = 1.0f32 / y;
                             if inv.is_normal() {
@@ -6315,8 +6315,7 @@ impl Module {
         self.int_k(V::Const(*upper)) == Some((32, slot))
             && self.int_k(V::Const(*space)) == Some((32, u64::from(ROOT_CBV_SPACE)))
             && self.int_k(V::Const(*kind)) == Some((8, 0))
-            && slot_u8 >= crate::emit::PROMOTED_SRV_BASE
-            && slot_u8 < crate::emit::sites::SLOT_RTAS
+            && (crate::emit::PROMOTED_SRV_BASE..crate::emit::sites::SLOT_RTAS).contains(&slot_u8)
     }
 
     fn is_table_entry(&self, v: V, depth: u32) -> bool {
@@ -7461,9 +7460,7 @@ impl Module {
                         return None;
                     }
                     reg.push(b);
-                    let Some(term) = blocks[b].term else {
-                        return None;
-                    };
+                    let term = blocks[b].term?;
                     for &s in successors(Some(term)).iter() {
                         if s == join {
                             if !matches!(term, Term::Br(x) if x == join) {
@@ -8238,11 +8235,11 @@ impl Module {
                             ok = false;
                             break;
                         }
-                        if let V::Inst(id) = first {
-                            if phi_marks[id as usize] == phi_gen {
-                                ok = false;
-                                break;
-                            }
+                        if let V::Inst(id) = first
+                            && phi_marks[id as usize] == phi_gen
+                        {
+                            ok = false;
+                            break;
                         }
                         phi_vals.push((p, first));
                     }
@@ -10783,10 +10780,10 @@ impl Module {
                         } else if let Some((x, y)) = single_mul(b_op) {
                             if let Some(kx) = self.f32_value(x).filter(|v| v.is_finite()) {
                                 Some((self.f32((-kx).to_bits()), y, a))
-                            } else if let Some(ky) = self.f32_value(y).filter(|v| v.is_finite()) {
-                                Some((x, self.f32((-ky).to_bits()), a))
                             } else {
-                                None
+                                self.f32_value(y)
+                                    .filter(|v| v.is_finite())
+                                    .map(|ky| (x, self.f32((-ky).to_bits()), a))
                             }
                         } else {
                             None
@@ -11037,9 +11034,10 @@ impl Module {
                     let mut keep = Vec::with_capacity(body.len());
                     for id in body {
                         let allow = if high_pressure {
-                            if !in_header || hoisted.len() >= MAX_HIGH_PRESSURE_HOIST {
-                                false
-                            } else if self.class(&effects, id) != Effect::Pure {
+                            if !in_header
+                                || hoisted.len() >= MAX_HIGH_PRESSURE_HOIST
+                                || self.class(&effects, id) != Effect::Pure
+                            {
                                 false
                             } else {
                                 match &self.insts[id as usize].op {
@@ -13168,9 +13166,7 @@ impl Module {
         }
 
         let mut pdom = vec![vec![!0u64; words]; nb + 1];
-        for w in &mut pdom[exit] {
-            *w = 0;
-        }
+        pdom[exit].fill(0);
         bit_set(&mut pdom[exit], exit);
         let mut tmp = vec![0u64; words];
         loop {
