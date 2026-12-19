@@ -14590,7 +14590,6 @@ impl HostList {
     }
 
     #[inline(always)]
-    #[allow(dead_code)] // Consumed by the static RT parameter mask.
     pub(crate) fn rt_write_epoch(&self) -> u64 {
         self.rt_write_epoch.load(Ordering::Relaxed)
     }
