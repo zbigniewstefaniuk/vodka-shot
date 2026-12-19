@@ -18327,6 +18327,7 @@ impl Meter {
                 present_us: h_us[HITCH_PRESENT],
                 paced_us: h_us[HITCH_FRAME_WAIT],
             });
+            crate::flight::frame(dt_us, frame_draws, h_us[HITCH_PREP]);
             if thresh > 0 && u64::from(dt_us) >= thresh && !crate::pipeline::startup_active() {
                 // Samples overlap across workers and nested waits. They
                 // cannot be summed or subtracted from wall-clock time.
