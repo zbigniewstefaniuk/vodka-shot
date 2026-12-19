@@ -549,7 +549,7 @@ mod tests {
         let card = |budget, used| Some(crate::cardmem::Figures { budget, used, system: 16 * GIB });
         assert_eq!(select_block_size(None, None), BLOCK);
         assert_eq!(select_block_size(None, card(0, GIB)), BLOCK);
-        assert_eq!(select_block_size(Some("32"), card(0, GIB)), BLOCK_COMPACT);
+        assert_eq!(select_block_size(Some("32"), card(0, GIB)), 32 << 20);
         assert_eq!(select_block_size(None, card(14 * GIB, GIB)), BLOCK_STREAMING);
         assert_eq!(select_block_size(None, card(7 * GIB, GIB)), BLOCK_COMPACT);
         assert_eq!(select_block_size(None, card(10 * GIB - 1, 0)), BLOCK_COMPACT);
