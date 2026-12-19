@@ -21,31 +21,57 @@ use crate::shadow::UploadUnavailable;
 /// a particular allocation in it. Keep them together across publication.
 #[derive(Clone)]
 pub(crate) struct KeptResource {
-    resource: ID3D12Resource,
+    pub(crate) resource: ID3D12Resource,
     direct_lease: Option<Arc<crate::directslab::DirectLease>>,
+    sub_slot: Option<Arc<crate::subbuf::SubSlot>>,
+}
+
+const NO_SLICE: usize = 0;
+
+fn slice_of(
+    direct_lease: Option<&Arc<crate::directslab::DirectLease>>,
+    sub_slot: Option<&Arc<crate::subbuf::SubSlot>>,
+) -> Option<usize> {
+    let lease = direct_lease.map(|lease| Arc::as_ptr(lease) as usize);
+    lease.or_else(|| sub_slot.map(|slot| Arc::as_ptr(slot) as usize))
+}
+
+fn copy_slice(copy: &crate::shadow::Shadow) -> Option<usize> {
+    slice_of(copy.direct_lease(), copy.sub_slot())
 }
 
 impl KeptResource {
     pub(crate) fn new(resource: ID3D12Resource, direct_lease: Option<Arc<crate::directslab::DirectLease>>) -> Self {
-        Self { resource, direct_lease }
+        Self { resource, direct_lease, sub_slot: None }
     }
 
     pub(crate) fn plain(resource: ID3D12Resource) -> Self {
         Self::new(resource, None)
     }
 
-    fn matches(&self, resource: &ID3D12Resource, lease: Option<&Arc<crate::directslab::DirectLease>>) -> bool {
-        use windows::core::Interface;
-        self.resource.as_raw() == resource.as_raw()
-            && match (self.direct_lease.as_ref(), lease) {
-                (Some(a), Some(b)) => Arc::ptr_eq(a, b),
-                (None, None) => true,
-                _ => false,
-            }
+    fn of_copy(copy: &crate::shadow::Shadow) -> Self {
+        Self { resource: copy.buffer.clone(), direct_lease: None, sub_slot: copy.sub_slot().cloned() }
     }
 
-    fn retire(self) {
-        if self.direct_lease.is_some() {
+    fn with_direct_lease(self, direct_lease: Option<Arc<crate::directslab::DirectLease>>) -> Self {
+        Self { direct_lease, ..self }
+    }
+
+    fn slice(&self) -> Option<usize> {
+        slice_of(self.direct_lease.as_ref(), self.sub_slot.as_ref())
+    }
+
+    fn matches(&self, resource: &ID3D12Resource, slice: Option<usize>) -> bool {
+        use windows::core::Interface;
+        self.resource.as_raw() == resource.as_raw() && self.slice() == slice
+    }
+
+    pub(super) fn same_as(&self, other: &Self) -> bool {
+        self.matches(&other.resource, other.slice())
+    }
+
+    pub(super) fn retire(self) {
+        if self.direct_lease.is_some() || self.sub_slot.is_some() {
             crate::host::retire(self);
         } else {
             // Raw textures participate in target invalidation and release batching.
@@ -2033,7 +2059,7 @@ impl HostHeap {
         self.publish_slot(index);
         self.set_shift(index, 0);
         self.set_slot_shape(index, shape);
-        self.keep(index, stand_in);
+        self.keep(index, stand_in.map(KeptResource::plain));
     }
 
     /// The title slots that hold buffer views.
@@ -2248,7 +2274,7 @@ impl HostHeap {
         let direct_lease = direct_lease.filter(|_| made.is_some());
         let (kind, (kept, shift, shape)) = HeldViewKind::resolve(view, made, || {
             let (resource, shape) = neutral_for(view, at);
-            (resource, 0, shape)
+            (resource.map(KeptResource::plain), 0, shape)
         });
         self.publish_slot(index);
         self.set_shift(index, shift);
@@ -2256,10 +2282,10 @@ impl HostHeap {
         #[cfg(feature = "diagnostics")]
         self.set_null_why(index, crate::nullviews::last());
         #[cfg(feature = "diagnostics")]
-        if kind == HeldViewKind::Made && let Some(resource) = &kept {
-            crate::host::shown_after_let_go(resource, index, "held by a list");
+        if kind == HeldViewKind::Made && let Some(held) = &kept {
+            crate::host::shown_after_let_go(&held.resource, index, "held by a list");
         }
-        Ok((kept.map(|resource| KeptResource { resource, direct_lease }), kind))
+        Ok((kept.map(|held| held.with_direct_lease(direct_lease)), kind))
     }
 
     /// Makes slot `index` (as [`HostHeap::make_held`]) a null view of the
@@ -2287,8 +2313,8 @@ impl HostHeap {
     }
 
     /// Slot `index` now views `resource` (or nothing of the host's).
-    fn keep(&self, index: u32, resource: Option<ID3D12Resource>) {
-        if let Some(old) = self.replace_kept(index, resource.map(KeptResource::plain)) {
+    fn keep(&self, index: u32, resource: Option<KeptResource>) {
+        if let Some(old) = self.replace_kept(index, resource) {
             old.retire();
         }
     }
@@ -2306,15 +2332,15 @@ impl HostHeap {
             // A mip range can change without replacing the resource. The
             // existing reference already protects every reader of this slot.
             if let (Some(old), Some(new)) = (&*kept, &resource)
-                && old.matches(&new.resource, new.direct_lease.as_ref())
+                && old.same_as(new)
             {
                 self.mark_kept_dynamic(index, true);
                 return None;
             }
-            let new_raw = resource.as_ref().map_or((0usize, 0usize), |r| {
+            let new_raw = resource.as_ref().map_or((0usize, NO_SLICE), |r| {
                 (
                     windows::core::Interface::as_raw(&r.resource) as usize,
-                    r.direct_lease.as_ref().map_or(0, |l| Arc::as_ptr(l) as usize),
+                    r.slice().unwrap_or(NO_SLICE),
                 )
             });
             let old = std::mem::replace(&mut *kept, resource);
@@ -3147,7 +3173,7 @@ impl HostHeap {
                 // (`crate::rt`, programs that pick it from the heap), its
                 // shift the mark those programs trace only a slot with.
                 crate::rt::show(handle, title, at)
-                    .map(|k| (Some(k), larp_shader::emit::SHIFT_STRUCTURE, 0u8))
+                    .map(|k| (Some(KeptResource::plain(k)), larp_shader::emit::SHIFT_STRUCTURE, 0u8))
             } else if let Some(found) = judged {
                 // A placed texture of the registry (every such record was
                 // judged above): the texture `crate::texevents::hold` found
@@ -3208,7 +3234,7 @@ impl HostHeap {
             // read it later; a texture not copied yet is copied by then.
             #[cfg(feature = "diagnostics")]
             self.set_null_why(index, Some(crate::nullviews::last()).filter(|&w| w != crate::nullviews::NOT_FILLED).unwrap_or(0));
-            let shown = kept.flatten().map(|resource| KeptResource { resource, direct_lease })
+            let shown = kept.flatten().map(|shown| shown.with_direct_lease(direct_lease))
                 .or_else(|| stand_in.map(KeptResource::plain));
             let displaced = self.replace_kept(index, shown);
             if publish_late {
@@ -3270,7 +3296,7 @@ impl HostHeap {
         match crate::shadow::try_found(base, width) {
             Ok(Some(copy)) => {
                 let want_res = windows::core::Interface::as_raw(&copy.buffer) as usize;
-                let want_lease = copy.direct_lease().map_or(0, |l| Arc::as_ptr(l) as usize);
+                let want_lease = copy_slice(&copy).unwrap_or(NO_SLICE);
                 if shown_res == want_res && shown_lease == want_lease {
                     Ok(Some((copy, base, width)))
                 } else {
@@ -3316,7 +3342,7 @@ impl HostHeap {
             return match crate::shadow::try_found(base, width) {
                 Ok(Some(copy)) => {
                     let want_res = windows::core::Interface::as_raw(&copy.buffer) as usize;
-                    let want_lease = copy.direct_lease().map_or(0, |l| Arc::as_ptr(l) as usize);
+                    let want_lease = copy_slice(&copy).unwrap_or(NO_SLICE);
                     if shown_res == want_res && shown_lease == want_lease {
                         Ok(Some((copy, base, width)))
                     } else {
@@ -3336,7 +3362,7 @@ impl HostHeap {
 
     pub(crate) fn shows(&self, index: u32, copy: &crate::shadow::Shadow) -> Option<bool> {
         let kept = self.kept.get(index as usize)?.lock().unwrap_or_else(|e| e.into_inner());
-        Some(kept.as_ref()?.matches(&copy.buffer, copy.direct_lease()))
+        Some(kept.as_ref()?.matches(&copy.buffer, copy_slice(copy)))
     }
 
     /// The view host slot `index` was made from, in a few words, with the
@@ -3673,7 +3699,7 @@ fn unordered_range(base: u64, words: &[u32; 10]) -> Option<(u64, u64)> {
 }
 
 /// The host resource a slot made by [`make`] views, if any.
-pub(super) type Kept = Option<ID3D12Resource>;
+pub(super) type Kept = Option<KeptResource>;
 
 pub(crate) type HeldView = (Option<KeptResource>, HeldViewKind);
 
@@ -4264,7 +4290,7 @@ fn buffer_srv(
     let Some((on_grid, shift, shape)) = buffer_srv_on(&shadow, address, len, desc, at) else {
         return Ok(None);
     };
-    let kept = on_grid.unwrap_or_else(|| shadow.buffer.clone());
+    let kept = on_grid.map_or_else(|| KeptResource::of_copy(&shadow), KeptResource::plain);
     Ok(Some((Some(kept), shift, shape, Some((shadow, address, len)))))
 }
 
@@ -4582,7 +4608,7 @@ fn buffer_uav_inner(
         window.map(|w| w.2),
         offset,
     );
-    let kept = shadow.buffer.clone();
+    let kept = KeptResource::of_copy(&shadow);
     let shape = if raw {
         UAV_SHAPE | 11
     } else if stride == 0 {
@@ -4960,7 +4986,7 @@ fn make_inner(view: &View, at: D3D12_CPU_DESCRIPTOR_HANDLE) -> MakeResult<MadeVi
             // SAFETY: a slot of our heap; the range lies in the host copy.
             unsafe { device.CreateConstantBufferView(Some(&desc), at) };
             crate::shows::wrote(at, Some(&shadow.buffer), "as a constant view");
-            Some((Some(shadow.buffer.clone()), 0, 0, None))
+            Some((Some(KeptResource::of_copy(&shadow)), 0, 0, None))
         }
         View::Shader(resource, desc) => {
             let resource = *resource as crate::object::This;
@@ -5014,7 +5040,7 @@ fn make_inner(view: &View, at: D3D12_CPU_DESCRIPTOR_HANDLE) -> MakeResult<MadeVi
                 };
                 crate::shows::wrote(at, Some(texture), "as a shader view of an object");
                 let shape = srv_desc_shape(desc.as_ref(), Some(texture));
-                Some((Some(texture.clone()), 0, shape, None))
+                Some((Some(KeptResource::plain(texture.clone())), 0, shape, None))
             } else if let (Some((data, len)), Some(desc)) =
                 (crate::resource::buffer_bytes(resource), desc)
             {
@@ -5086,7 +5112,7 @@ fn make_inner(view: &View, at: D3D12_CPU_DESCRIPTOR_HANDLE) -> MakeResult<MadeVi
             };
             crate::shows::wrote(at, Some(texture), "as an unordered view of an object");
             let shape = uav_desc_shape(desc.as_ref(), texture);
-            Some((Some(texture.clone()), 0, shape, None))
+            Some((Some(KeptResource::plain(texture.clone())), 0, shape, None))
         }
         View::Sampler(words) => {
             // SAFETY: 13 words in the host's layout.
@@ -5325,7 +5351,7 @@ fn make_event_found(
         hosted.view_written(&words, judged, crate::host::started(), crate::host::finished());
     }
     crate::shows::wrote(at, Some(texture), "as a view of a placed texture");
-    Some((Some(texture.clone()), hosted, shape))
+    Some((Some(KeptResource::plain(texture.clone())), hosted, shape))
 }
 
 /// Preview and publication must accept exactly the same views and fix up
@@ -6207,7 +6233,7 @@ mod tests {
             let sends = shadow::owned_sends(0);
             assert_eq!(sends.len(), 1);
             let shown = host.kept[slot as usize].lock().unwrap().clone().unwrap();
-            assert!(shown.matches(&sends[0].copy.buffer, sends[0].copy.direct_lease()));
+            assert!(shown.matches(&sends[0].copy.buffer, copy_slice(&sends[0].copy)));
             host.mirror_for_heap_pass(slot, handle);
             assert!(!shadow::owned_sends_waiting());
             assert_eq!(record, original);
@@ -6262,7 +6288,7 @@ mod tests {
             let first = shadow::try_find(start as u64, ALIGN).unwrap().unwrap();
             let old = Arc::downgrade(first.direct_lease().unwrap());
             let offset = first.offset(start as u64);
-            assert!(held.matches(&first.buffer, first.direct_lease()));
+            assert!(held.matches(&first.buffer, copy_slice(&first)));
             assert_eq!(host.shows(slot, &first), Some(true));
             drop(first);
             release();

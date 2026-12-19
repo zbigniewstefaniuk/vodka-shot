@@ -187,7 +187,7 @@ pub(crate) struct Shadow {
     /// Padded capacity and lifetime of a slice in a shared GPU_UPLOAD buffer.
     direct_slab: Option<(u64, Arc<crate::directslab::DirectLease>)>,
     /// Retains the slot inside its shared 2 MiB arena until final drop (`crate::subbuf`).
-    subslot: Option<(u64, crate::subbuf::SubSlot)>,
+    subslot: Option<(u64, Arc<crate::subbuf::SubSlot>)>,
     /// Demand-committed tiled backing for the Strand Hair buffer (`crate::hairtiled`).
     hair_tiled: Option<crate::hairtiled::HairTiledHandle>,
     pub(crate) place: crate::cardmem::placeline::Mark,
@@ -2388,6 +2388,10 @@ impl Shadow {
         self.gpu - self.buffer_gpu
     }
 
+    pub(crate) fn sub_slot(&self) -> Option<&Arc<crate::subbuf::SubSlot>> {
+        self.subslot.as_ref().map(|(_, slot)| slot)
+    }
+
     fn vram_bytes(&self) -> u64 {
         if self.hair_tiled.is_some() {
             0
@@ -2670,7 +2674,7 @@ impl Shadow {
         let gpu = buffer_gpu + slot.offset;
         let mut shadow = Self::new_with_tracking(slot.buffer, std::ptr::null_mut(), gpu, start, len, false);
         shadow.buffer_gpu = buffer_gpu;
-        shadow.subslot = Some((slot.slot_bytes, slot.slot));
+        shadow.subslot = Some((slot.slot_bytes, Arc::new(slot.slot)));
         shadow
     }
 
