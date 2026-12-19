@@ -304,7 +304,7 @@ pub(crate) fn chunk_on_host(setting: &'static str, small_card: u64, usual: u64) 
 }
 
 fn asked_chunk(kb: Option<&str>) -> Option<u64> {
-    kb?.trim().parse::<u64>().ok()?.checked_mul(1 << 10).filter(|bytes| bytes.is_power_of_two() && *bytes >= TILE)
+    kb?.trim().parse::<u64>().ok()?.checked_mul(1 << 10).filter(|bytes| bytes.is_power_of_two() && (TILE..=crate::pieces::CHUNK).contains(bytes))
 }
 
 impl Sparse {
@@ -389,9 +389,9 @@ impl Sparse {
                     HELD[self.class as usize].fetch_add(self.chunk, Ordering::Relaxed);
                 }
                 None => {
-                    if c > first {
-                        release(&mut r, self.id, first, c - 1);
-                    }
+                    let freed = if c > first { release(&mut r, self.id, first, c - 1) } else { Vec::new() };
+                    drop(r);
+                    drop(freed);
                     REFUSED[self.class as usize].fetch_add(1, Ordering::Relaxed);
                     static SAID: std::sync::Once = std::sync::Once::new();
                     SAID.call_once(|| {
@@ -417,14 +417,12 @@ impl Drop for Sparse {
     /// NULL at the next [`send`], and the buffer goes then. (No span of it is left: each holds
     /// it.)
     fn drop(&mut self) {
-        let ended = {
+        let (ended, freed) = {
             let mut r = registry();
             let Some(entry) = r.buffers.get_mut(&self.id) else { return };
-            let before = entry.chunks.len() as u64;
-            entry.chunks.retain(|_, k| k.mapped);
-            let freed = before - entry.chunks.len() as u64;
-            HELD[self.class as usize].fetch_sub(freed * self.chunk, Ordering::Relaxed);
-            if entry.chunks.is_empty() {
+            let freed: Vec<Chunk> = entry.chunks.extract_if(.., |_, k| !k.mapped).map(|(_, k)| k).collect();
+            HELD[self.class as usize].fetch_sub(freed.len() as u64 * self.chunk, Ordering::Relaxed);
+            let ended = if entry.chunks.is_empty() {
                 RESERVED[self.class as usize].fetch_sub(self.width, Ordering::Relaxed);
                 BUFFERS[self.class as usize].fetch_sub(1, Ordering::Relaxed);
                 r.buffers.remove(&self.id).map(|e| e.resource)
@@ -433,8 +431,10 @@ impl Drop for Sparse {
                 r.dead.push(self.id);
                 URGENT.store(true, Ordering::Release);
                 None
-            }
+            };
+            (ended, freed)
         };
+        drop(freed);
         // (a submission running now may have used it)
         if let Some(resource) = ended {
             crate::host::retire(resource);
@@ -451,16 +451,18 @@ impl Span {
 
 impl Drop for Span {
     fn drop(&mut self) {
-        release(&mut registry(), self.sparse.id, self.first, self.last);
+        let freed = release(&mut registry(), self.sparse.id, self.first, self.last);
+        drop(freed);
     }
 }
 
 /// Chunks `first` to `last` of buffer `id` count a user less (under [`SPARSE`]'s lock). One
 /// left with none gives its piece back if it is not mapped (nothing on a queue maps it), else
 /// stands idle from now.
-fn release(r: &mut Registry, id: u64, first: u32, last: u32) {
+fn release(r: &mut Registry, id: u64, first: u32, last: u32) -> Vec<Chunk> {
+    let mut freed = Vec::new();
     let Registry { buffers, to_map, idle, .. } = r;
-    let Some(entry) = buffers.get_mut(&id) else { return };
+    let Some(entry) = buffers.get_mut(&id) else { return freed };
     let now = crate::host::now_us();
     for c in first..=last {
         let Some(k) = entry.chunks.get_mut(&c) else { continue };
@@ -475,11 +477,12 @@ fn release(r: &mut Registry, id: u64, first: u32, last: u32) {
                 NEXT_IDLE_US.store(now, Ordering::Release);
             }
         } else {
-            entry.chunks.remove(&c);
+            freed.extend(entry.chunks.remove(&c));
             to_map.remove(&(id, c));
             HELD[entry.class as usize].fetch_sub(entry.chunk, Ordering::Relaxed);
         }
     }
+    freed
 }
 
 /// A mapping to send: tiles of `resource` from `tile`, `tiles` of them, to a heap's tiles from
@@ -766,7 +769,7 @@ mod tests {
         assert_eq!(asked_chunk(Some("1024")), Some(1 << 20));
         assert_eq!(asked_chunk(Some(" 4096 ")), Some(4 << 20));
         assert_eq!(asked_chunk(Some("64")), Some(64 << 10));
-        for refused in [None, Some(""), Some("32"), Some("1000"), Some("0"), Some("x"), Some("18446744073709551615")] {
+        for refused in [None, Some(""), Some("32"), Some("1000"), Some("0"), Some("x"), Some("8192"), Some("18446744073709551615")] {
             assert_eq!(asked_chunk(refused), None);
         }
     }
