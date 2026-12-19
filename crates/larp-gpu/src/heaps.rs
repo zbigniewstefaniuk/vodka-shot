@@ -1000,7 +1000,8 @@ mod tests {
         assert!(!Kind::Upload.on_card() && !Kind::ReadBack.on_card() && !Kind::Shared.on_card());
         assert!(matches!(Kind::CardTilesFixed.place(), crate::hostmem::Place::Card));
         assert_eq!(heap_size_of(Kind::CardTilesFixed), FIXED_TILE_HEAP);
-        assert_eq!(selected_heap_size(Kind::Card, heap_size, None), heap_size());
+        let card_heap = if heap_size() <= SMALL_CARD_HEAP { 16 << 20 } else { heap_size() };
+        assert_eq!(selected_heap_size(Kind::Card, heap_size, None), card_heap);
         // (LarpCity PR #5691: HEAP on a large card, SMALL_CARD_HEAP under 10 GiB.)
         assert!(heap_size() == HEAP || heap_size() == SMALL_CARD_HEAP);
         // The fixed chunks (a structure's 64 KiB tile, the positions' pool's 1 MiB) fit,
@@ -1025,16 +1026,17 @@ mod tests {
     #[test]
     fn geometry_tiles_use_dedicated_fixed_heap_kind() {
         use crate::hostmem::Pool::Geometry;
-        let kind = fixed_kind(Kind::Card, Geometry, 4 << 20);
+        let chunk = crate::pieces::chunk();
+        let kind = fixed_kind(Kind::Card, Geometry, chunk);
         assert_eq!(kind, Kind::CardGeometryTiles);
         assert!(CARD_KINDS.contains(&kind));
         assert!(matches!(kind.place(), crate::hostmem::Place::Card));
-        assert_eq!(geometry_heap_size(true), 8 << 20);
-        assert_eq!(geometry_heap_size(false), 32 << 20);
-        assert_eq!(selected_heap_size(kind, || SMALL_CARD_HEAP, Some(HEAP)), 8 << 20);
-        assert_eq!(selected_heap_size(kind, || HEAP, Some(SMALL_CARD_HEAP)), 32 << 20);
+        assert_eq!(geometry_heap_size(true), 2 * chunk);
+        assert_eq!(geometry_heap_size(false), 8 * chunk);
+        assert_eq!(selected_heap_size(kind, || SMALL_CARD_HEAP, Some(HEAP)), 2 * chunk);
+        assert_eq!(selected_heap_size(kind, || HEAP, Some(SMALL_CARD_HEAP)), 8 * chunk);
         assert_eq!(fixed_kind(Kind::Upload, Geometry, 4 << 20), Kind::Upload);
-        for size in [crate::pieces::chunk() - STEP, crate::pieces::chunk() + STEP] {
+        for size in [chunk - STEP, chunk + STEP] {
             assert_eq!(fixed_kind(Kind::Card, Geometry, size), Kind::Card);
         }
     }
