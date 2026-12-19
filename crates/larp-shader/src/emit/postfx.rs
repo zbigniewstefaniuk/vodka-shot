@@ -451,7 +451,7 @@ fn scattering_heat_haze_guard(native: &NativeProgram) -> Option<(usize, u32)> {
             return None;
         };
         let rel = else_w & 0xffff;
-        if else_w >> 16 != 0xbf88 || rel < 0x100 || rel >= 0x8000 {
+        if else_w >> 16 != 0xbf88 || !(0x100..0x8000).contains(&rel) {
             return None;
         }
         let &[gw] = guard.words.as_slice() else {

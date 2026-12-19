@@ -243,7 +243,7 @@ pub(crate) fn plan<'a>(candidates: &'a [Candidate], limits: Limits) -> Plan {
         //    (only on stages that allow `bundle_raw` and for high-value non-`Raw` bindings).
         if limits.allow_bundle_raw && allow_raw_fold && !*bundle_raw && raw_tables_len > 0 {
             let total_in_bundle = raw_tables_len + picked_views.len() + spare.len();
-            if total_in_bundle >= 2 && total_in_bundle <= MOST_BUNDLED {
+            if (2..=MOST_BUNDLED).contains(&total_in_bundle) {
                 let freed = raw_tables_len + picked_views.len() - usize::from(!*bundle_reserved);
                 if *left + freed as u32 >= need {
                     while let Some(v) = picked_views.pop() {
@@ -397,7 +397,7 @@ pub(crate) fn plan<'a>(candidates: &'a [Candidate], limits: Limits) -> Plan {
                 // Only promote sampler tables from spare budget without reclaiming
                 // view/raw tables or stealing the DWORD needed by an overflow bundle.
                 let reserve = u32::from(!bundle_reserved && !bundle_raw && spare.len() >= 2);
-                if count > 0 && left >= 1 + reserve {
+                if count > 0 && left > reserve {
                     left -= 1;
                     out.samplers.push((c.place, count));
                 }
@@ -615,7 +615,7 @@ mod tests {
                 if p.bundle_raw {
                     assert!(p.views.is_empty());
                     let total_bundled = p.raw_tables.len() + p.bundled.len();
-                    assert!(total_bundled >= 2 && total_bundled <= MOST_BUNDLED);
+                    assert!((2..=MOST_BUNDLED).contains(&total_bundled));
                 } else {
                     assert!(p.raw_tables.len() + p.views.len() <= MOST_TABLES);
                     assert!(p.bundled.len() <= MOST_BUNDLED && p.bundled.len() != 1);
