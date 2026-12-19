@@ -2026,7 +2026,11 @@ pub(crate) const HITCH_REFLEX: usize = 6;
 pub(crate) const HITCH_FRAME_WAIT: usize = 7;
 pub(crate) const HITCH_HEAPFEED: usize = 8;
 pub(crate) const HITCH_PSO_WAIT: usize = 9;
-static HITCH_US: [std::sync::atomic::AtomicU64; 10] = [const { std::sync::atomic::AtomicU64::new(0) }; 10];
+pub(crate) const HITCH_TICK: usize = 10;
+pub(crate) const HITCH_TICK_RUN: usize = 11;
+pub(crate) const HITCH_RENDER: usize = 12;
+pub(crate) const HITCH_RENDER_RUN: usize = 13;
+static HITCH_US: [std::sync::atomic::AtomicU64; 14] = [const { std::sync::atomic::AtomicU64::new(0) }; 14];
 static HITCH_DRAWN_PREV: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 #[inline]
@@ -17405,6 +17409,10 @@ impl Meter {
                     frame_wait_ms = format_args!("{:.1}", h_us[HITCH_FRAME_WAIT] as f64 / 1e3),
                     heapfeed_ms = format_args!("{:.1}", h_us[HITCH_HEAPFEED] as f64 / 1e3),
                     pso_wait_ms = format_args!("{:.1}", h_us[HITCH_PSO_WAIT] as f64 / 1e3),
+                    tick_ms = format_args!("{:.1}", h_us[HITCH_TICK] as f64 / 1e3),
+                    tick_run_ms = format_args!("{:.1}", h_us[HITCH_TICK_RUN] as f64 / 1e3),
+                    render_ms = format_args!("{:.1}", h_us[HITCH_RENDER] as f64 / 1e3),
+                    render_run_ms = format_args!("{:.1}", h_us[HITCH_RENDER_RUN] as f64 / 1e3),
                     copies_ms = format_args!("{:.1}", copies[0] as f64 / 1e3),
                     copies_mb = format_args!("{:.2}", copies[1] as f64 / 1e6),
                     copyback_ms = format_args!("{:.1}", back[0] as f64 / 1e3),
