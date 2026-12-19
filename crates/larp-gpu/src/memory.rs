@@ -310,7 +310,8 @@ impl Memory {
                 n
             }
         };
-        let offset = shadow.offset_in(start).unwrap_or(0) - section.map_or(0, |s| s.0);
+        let (copy_start, copy_len) = shadow.span();
+        let offset = start.checked_sub(copy_start).filter(|&at| at < copy_len).unwrap_or(0) - section.map_or(0, |s| s.0);
         if self.entry(page).0 == 0 {
             self.fill(page, n as u32 + 1, offset as u32);
             if let Some(Some(c)) = self.copies.get_mut(n) {
