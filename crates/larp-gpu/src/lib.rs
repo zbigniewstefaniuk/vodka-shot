@@ -38,6 +38,7 @@ pub mod hairtiled;
 mod poolheap;
 mod ownedslab;
 mod subbuf;
+mod directslab;
 pub mod heapfeed;
 /// What ends the host's render passes, counted.
 #[cfg(feature = "diagnostics")]
